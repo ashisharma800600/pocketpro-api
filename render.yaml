@@ -1,0 +1,27 @@
+# Render blueprint — is file ko repo me rakhne se "New > Blueprint" se ek click me deploy hota hai
+services:
+  - type: web
+    name: pocketpro-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: START_COINS
+        value: "200"
+      - key: FREE_PER_DAY
+        value: "3"
+      # free plan par disk ephemeral hai: redeploy par JSON DB + uploads reset ho jaate hain.
+      # Permanent chahiye to plan: starter karo, disk add karo aur DATA_DIR /var/data set karo:
+      # disk:
+      #   name: pocketpro-data
+      #   mountPath: /var/data
+      #   sizeGB: 1
+      # - key: DATA_DIR
+      #   value: /var/data
+      - key: DATA_DIR
+        value: /tmp/pocketpro
