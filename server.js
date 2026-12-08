@@ -1352,7 +1352,7 @@ button{font:inherit;padding:8px 13px;border-radius:8px;border:0;font-weight:700;
 .gh{background:#2a2138;color:#f3eef9;border:1px solid #2e2440}
 .gh.on{background:#f5a524;color:#1a1004;border-color:#f5a524}
 .acc{color:#f5a524}.empty{color:#9b90ad;font-size:13px;padding:10px 0}
-input#q,#pane-notify input,#pane-notify textarea{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #2e2440;background:#191322;color:#f3eef9;font:inherit;margin-bottom:10px}
+input#q,#pane-notify input,#pane-notify textarea,#pane-upload input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #2e2440;background:#191322;color:#f3eef9;font:inherit;margin-bottom:10px}
 </style></head><body>
 <h1>PocketPro Admin</h1>
 <div class="mut" id="sub">Loading...</div>
@@ -1657,10 +1657,13 @@ async function loadPayouts() {
 }
 
 document.addEventListener('click', async function (e) {
-  var b = e.target.closest('button[data-act]');
+  var b = e.target.closest('[data-act]');
   if (!b) return;
   var action = b.getAttribute('data-act');
   var id = b.getAttribute('data-id');
+
+  if (action === 'us-open') { uploadSeriesId = id; renderSeriesDetail(); return; }
+  if (action === 'us-back') { uploadSeriesId = null; renderSeriesList(); return; }
 
   if (action === 'place') {
     var place = b.getAttribute('data-place');
@@ -1764,24 +1767,63 @@ document.getElementById('screate').addEventListener('click', async function () {
   loadMySeries();
 });
 
-async function loadMySeries() {
-  var box = document.getElementById('slist');
+var uploadSeriesId = null;
+
+async function fetchMine() {
   var r = await fetch('/api/bootstrap', { headers: uauth() });
-  if (!r.ok) { box.innerHTML = '<div class="empty">Login dobara karein</div>'; return; }
+  if (!r.ok) return null;
   var d = await r.json();
-  var mine = (d.series || []).filter(function (s) { return s.mine; });
+  return (d.series || []).filter(function (s) { return s.mine; });
+}
+
+async function loadMySeries() {
+  if (uploadSeriesId) return renderSeriesDetail();
+  return renderSeriesList();
+}
+
+async function renderSeriesList() {
+  var box = document.getElementById('slist');
+  var mine = await fetchMine();
+  if (!mine) { box.innerHTML = '<div class="empty">Login dobara karein</div>'; return; }
   box.innerHTML = mine.length ? mine.map(function (s) {
-    return '<div class="row"><div class="top"><div>' +
-      '<div class="nm">' + esc(s.title) + ' <span class="st ' + ((s.status || 'approved') === 'approved' ? 'paid' : 'req') + '">' + (s.status || 'approved') + '</span></div>' +
-      '<div class="mut">' + s.episodes.length + ' episodes \u00b7 ' + esc(s.genre) + '</div></div></div>' +
-      '<div style="margin-top:8px"><label class="gh" style="display:inline-block;padding:8px 13px;border-radius:8px;cursor:pointer;margin:0">' +
-      'Cover (JPG/PNG)<input type="file" accept="image/jpeg,image/png" style="display:none" data-cover="' + s.id + '"></label></div>' +
-      '<div style="margin-top:8px"><input placeholder="Episode title" data-eptitle="' + s.id + '">' +
-      '<input placeholder="Price (0 = free)" data-epprice="' + s.id + '" inputmode="numeric">' +
-      '<label class="gh" style="display:inline-block;padding:8px 13px;border-radius:8px;cursor:pointer;margin:0">' +
-      'Audio chuno + upload<input type="file" accept="audio/*" style="display:none" data-epaudio="' + s.id + '"></label></div>' +
-      '</div>';
+    return '<div class="row" data-act="us-open" data-id="' + s.id + '" style="cursor:pointer">' +
+      '<div class="top"><div>' +
+        '<div class="nm">' + esc(s.title) + ' <span class="st ' + ((s.status || 'approved') === 'approved' ? 'paid' : 'req') + '">' + (s.status || 'approved') + '</span></div>' +
+        '<div class="mut">' + s.episodes.length + ' episodes \u00b7 ' + esc(s.genre) + '</div>' +
+      '</div><div class="mut" style="font-size:18px">\u203a</div></div></div>';
   }).join('') : '<div class="empty">Abhi koi series nahi \u2014 upar se banao.</div>';
+}
+
+async function renderSeriesDetail() {
+  var box = document.getElementById('slist');
+  var mine = await fetchMine();
+  if (!mine) { box.innerHTML = '<div class="empty">Login dobara karein</div>'; return; }
+  var s = mine.filter(function (x) { return x.id === uploadSeriesId; })[0];
+  if (!s) { uploadSeriesId = null; return renderSeriesList(); }
+
+  var eps = s.episodes.map(function (e) {
+    return '<div class="row" style="padding:8px 10px;margin-bottom:6px"><div class="top"><div>' +
+      '<div class="nm" style="font-size:13px">' + esc(e.title) + '</div>' +
+      '<div class="mut">' + (e.free ? 'FREE' : (e.price + ' coins')) + ' \u00b7 ' + (e.status || 'published') + ' \u00b7 ' + (e.plays || 0) + ' plays</div>' +
+    '</div></div></div>';
+  }).join('');
+
+  box.innerHTML = '<div class="row">' +
+    '<button class="gh" data-act="us-back" style="margin:0 0 12px">\u2039 Wapas</button>' +
+    '<div class="nm" style="font-size:16px">' + esc(s.title) +
+      ' <span class="st ' + ((s.status || 'approved') === 'approved' ? 'paid' : 'req') + '">' + (s.status || 'approved') + '</span></div>' +
+    '<div class="mut">' + s.episodes.length + ' episodes \u00b7 ' + esc(s.genre) + '</div>' +
+    '<div style="margin-top:12px"><label class="gh" style="display:inline-block;padding:9px 13px;border-radius:8px;cursor:pointer;margin:0">' +
+      'Cover (JPG/PNG)<input type="file" accept="image/jpeg,image/png" style="display:none" data-cover="' + s.id + '"></label></div>' +
+    '<h2 style="margin:18px 0 8px;font-size:14px">Episodes (' + s.episodes.length + ')</h2>' +
+    (eps || '<div class="empty">Abhi koi episode nahi \u2014 neeche se add karo.</div>') +
+    '<h2 style="margin:18px 0 8px;font-size:14px">Naya episode add karo</h2>' +
+    '<input placeholder="Episode title" data-eptitle="' + s.id + '">' +
+    '<input placeholder="Price (0 = free)" data-epprice="' + s.id + '" inputmode="numeric">' +
+    '<label class="gh" style="display:block;padding:11px 13px;border-radius:8px;cursor:pointer;margin:0;text-align:center">' +
+      'Audio chuno + upload<input type="file" accept="audio/*" style="display:none" data-epaudio="' + s.id + '"></label>' +
+    '<p class="mut" style="margin-top:8px">Ek episode upload hone ke baad yahi form dobara aayega \u2014 jitne chaaho add karo.</p>' +
+  '</div>';
 }
 
 function probeDur(file) {
