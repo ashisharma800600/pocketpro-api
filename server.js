@@ -879,6 +879,25 @@ app.get("/api/notifications", requireUser, function (req, res) {
   res.json({ notifications: db.notifications.slice(-20).reverse() });
 });
 
+app.get("/api/admin/backup", function (req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
+  res.setHeader("Content-Disposition", "attachment; filename=pocketpro-backup.json");
+  res.json({ at: Date.now(), data: db });
+});
+
+app.post("/api/admin/restore", function (req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
+  const b = req.body || {};
+  const d = b.data || b;
+  const keys = ["users", "series", "episodes", "unlocks", "ledger"];
+  if (!d || keys.some(function (k) { return !Array.isArray(d[k]); })) {
+    return res.status(400).json({ error: "Galat backup file" });
+  }
+  Object.keys(d).forEach(function (k) { db[k] = d[k]; });
+  store.save();
+  res.json({ ok: true, users: db.users.length, series: db.series.length, episodes: db.episodes.length });
+});
+
 app.get("/api/admin/growth", function (req, res) {
   if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
   const now = Date.now();
@@ -1370,6 +1389,15 @@ input#q,#pane-notify input,#pane-notify textarea,#pane-upload input{width:100%;b
 
 <div class="pane on" id="pane-overview">
   <div class="cards" id="cards"></div>
+  <h2>Backup / Restore</h2>
+  <div class="row">
+    <div class="mut">Server restart par data ud jata hai — yahan se backup lo, restore karo.</div>
+    <div style="margin-top:8px">
+      <button class="ok" id="bkpBtn">Backup download</button>
+      <label class="gh" style="display:inline-block;padding:8px 13px;border-radius:8px;cursor:pointer">Restore<input type="file" accept="application/json,.json" id="rstFile" style="display:none"></label>
+    </div>
+    <p class="mut" id="bkpMsg"></p>
+  </div>
   <h2>Creators ko dena baaki</h2>
   <div id="creators"></div>
 </div>
@@ -1929,6 +1957,33 @@ document.getElementById('nsend').addEventListener('click', async function () {
   document.getElementById('ntitle').value = '';
   document.getElementById('nbody').value = '';
   loadNotifs();
+});
+
+document.getElementById('bkpBtn').addEventListener('click', async function () {
+  var r = await fetch('/api/admin/backup?key=' + encodeURIComponent(key));
+  if (!r.ok) { alert('Backup fail'); return; }
+  var blob = await r.blob();
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'pocketpro-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+  document.getElementById('bkpMsg').textContent = 'Backup download ho gaya';
+});
+
+document.getElementById('rstFile').addEventListener('change', async function (e) {
+  var f = e.target.files && e.target.files[0];
+  if (!f) return;
+  if (!confirm('Restore karne se abhi ka data replace ho jayega. Aage badhein?')) return;
+  var text = await f.text();
+  var payload;
+  try { payload = JSON.parse(text); } catch (err) { alert('JSON galat hai'); return; }
+  var r = await fetch('/api/admin/restore?key=' + encodeURIComponent(key), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+  });
+  var d = await r.json();
+  if (!r.ok) { alert(d.error || 'Restore fail'); return; }
+  document.getElementById('bkpMsg').textContent = 'Restore ho gaya: ' + d.users + ' users, ' + d.series + ' series, ' + d.episodes + ' episodes';
+  loadAll();
 });
 
 function loadAll() { loadOverview(); loadPayouts(); loadUsers(); loadSeries(); loadQueue(); loadGrowth(); loadNotifs(); }
