@@ -804,6 +804,103 @@ app.post("/api/admin/promote", function (req, res) {
   res.json({ ok: true, series: seriesView(s, null) });
 });
 
+app.get("/api/admin/growth", function (req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
+  const now = Date.now();
+  const weekAgo = now - 7 * 86400000;
+  const plays = db.events.filter(function (e) { return e.type === "play"; });
+  const plays7 = plays.filter(function (e) { return e.at >= weekAgo; });
+
+  const perSeries = db.series.map(function (s) {
+    const eps = db.episodes.filter(function (e) { return e.seriesId === s.id; });
+    const epIds = eps.map(function (e) { return e.id; });
+    const owner = db.users.find(function (u) { return u.id === s.userId; });
+    const coinsUnlocks = db.ledger.filter(function (l) {
+      return l.kind === "coins" && l.episodeId && epIds.indexOf(l.episodeId) > -1;
+    });
+    const adUnlocks = db.ledger.filter(function (l) {
+      return l.kind === "ad_unlock" && l.episodeId && epIds.indexOf(l.episodeId) > -1;
+    });
+    const listenerSet = {};
+    plays.forEach(function (e) {
+      if (e.userId && epIds.indexOf(e.episodeId) > -1) listenerSet[e.userId] = 1;
+    });
+    return {
+      id: s.id, title: s.title, genre: s.genre,
+      creator: owner ? owner.name : (s.creatorName || "PocketPro Originals"),
+      status: s.status || "approved",
+      episodes: eps.length,
+      plays: eps.reduce(function (a, e) { return a + (e.plays || 0); }, 0),
+      plays7d: plays7.filter(function (e) { return epIds.indexOf(e.episodeId) > -1; }).length,
+      listeners: Object.keys(listenerSet).length,
+      paidUnlocks: coinsUnlocks.length,
+      adUnlocks: adUnlocks.length,
+      revenueInr: Math.round(coinsUnlocks.reduce(function (a, l) { return a + (l.coins || 0); }, 0) * COIN_VALUE_INR)
+    };
+  }).sort(function (a, b) { return b.plays - a.plays; });
+
+  const creatorMap = {};
+  perSeries.forEach(function (s) {
+    const c = creatorMap[s.creator] || (creatorMap[s.creator] = {
+      creator: s.creator, series: 0, plays: 0, plays7d: 0,
+      revenueInr: 0, paidUnlocks: 0, adUnlocks: 0, listenerSet: {}
+    });
+    c.series++;
+    c.plays += s.plays;
+    c.plays7d += s.plays7d;
+    c.revenueInr += s.revenueInr;
+    c.paidUnlocks += s.paidUnlocks;
+    c.adUnlocks += s.adUnlocks;
+  });
+  const seriesById = {};
+  perSeries.forEach(function (s) { seriesById[s.id] = s; });
+  plays.forEach(function (e) {
+    const s = seriesById[e.seriesId];
+    if (!s || !e.userId) return;
+    const c = creatorMap[s.creator];
+    if (c) c.listenerSet[e.userId] = 1;
+  });
+  const creators = Object.keys(creatorMap).map(function (k) {
+    const c = creatorMap[k];
+    return {
+      creator: c.creator, series: c.series, plays: c.plays, plays7d: c.plays7d,
+      listeners: Object.keys(c.listenerSet).length,
+      paidUnlocks: c.paidUnlocks, adUnlocks: c.adUnlocks, revenueInr: c.revenueInr
+    };
+  }).sort(function (a, b) { return b.listeners - a.listeners; });
+
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const st = new Date(); st.setHours(0, 0, 0, 0); st.setDate(st.getDate() - i);
+    const from = st.getTime(), to = from + 86400000;
+    days.push({
+      label: String(st.getDate()),
+      plays: plays.filter(function (e) { return e.at >= from && e.at < to; }).length
+    });
+  }
+
+  const listenerSet7 = {};
+  plays7.forEach(function (e) { if (e.userId) listenerSet7[e.userId] = 1; });
+
+  res.json({
+    totals: {
+      users: db.users.length,
+      newUsers7d: db.users.filter(function (u) { return (u.createdAt || 0) >= weekAgo; }).length,
+      series: db.series.length,
+      episodes: db.episodes.length,
+      plays: perSeries.reduce(function (a, s) { return a + s.plays; }, 0),
+      plays7d: plays7.length,
+      listeners7d: Object.keys(listenerSet7).length,
+      paidUnlocks: perSeries.reduce(function (a, s) { return a + s.paidUnlocks; }, 0),
+      adUnlocks: perSeries.reduce(function (a, s) { return a + s.adUnlocks; }, 0),
+      revenueInr: perSeries.reduce(function (a, s) { return a + s.revenueInr; }, 0)
+    },
+    days: days,
+    series: perSeries.slice(0, 15),
+    creators: creators.slice(0, 15)
+  });
+});
+
 app.get("/api/admin/queue", function (req, res) {
   if (!ADMIN_KEY) return res.status(503).json({ error: "ADMIN_KEY set nahi hai" });
   if (!isAdmin(req)) return res.status(401).json({ error: "Galat admin key" });
@@ -1187,6 +1284,7 @@ input#q{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;bo
 
 <div class="tabs">
   <button class="tab on" data-tab="overview">Overview</button>
+  <button class="tab" data-tab="growth">Growth</button>
   <button class="tab" data-tab="promote">Promote</button>
   <button class="tab" data-tab="queue">Approval</button>
   <button class="tab" data-tab="users">Users</button>
@@ -1197,6 +1295,16 @@ input#q{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;bo
   <div class="cards" id="cards"></div>
   <h2>Creators ko dena baaki</h2>
   <div id="creators"></div>
+</div>
+
+<div class="pane" id="pane-growth">
+  <div class="cards" id="gcards"></div>
+  <h2>Pichhle 7 din ke plays</h2>
+  <div id="gdays"></div>
+  <h2>Top series</h2>
+  <div id="gseries"></div>
+  <h2>Top creators (audience)</h2>
+  <div id="gcreators"></div>
 </div>
 
 <div class="pane" id="pane-promote">
@@ -1271,6 +1379,54 @@ async function loadOverview() {
       '<span>Diya <b>' + money(c.paidInr) + '</b></span>' +
       '<span>Pending request <b>' + money(c.pendingInr) + '</b></span>' +
       '<span>Request kar sakta hai <b class="acc">' + money(c.availableInr) + '</b></span></div></div>';
+  }).join('') : '<div class="empty">Abhi koi creator nahi.</div>';
+}
+
+async function loadGrowth() {
+  var r = await fetch('/api/admin/growth?key=' + encodeURIComponent(key));
+  var d = await r.json();
+  if (!r.ok) { document.getElementById('gcards').innerHTML = '<div class="empty">' + esc(d.error || 'Error') + '</div>'; return; }
+  var t = d.totals;
+  document.getElementById('gcards').innerHTML =
+    card('Total plays', t.plays) +
+    card('Plays (7 din)', t.plays7d, '#4ade80') +
+    card('Sunne wale (7 din)', t.listeners7d, '#a78bfa') +
+    card('Revenue', money(t.revenueInr), '#4ade80') +
+    card('Paid unlocks', t.paidUnlocks) +
+    card('Ad unlocks', t.adUnlocks, '#f5a524') +
+    card('Users', t.users) +
+    card('Naye users (7 din)', t.newUsers7d, '#4ade80');
+
+  var max = 1;
+  d.days.forEach(function (x) { if (x.plays > max) max = x.plays; });
+  document.getElementById('gdays').innerHTML = d.days.map(function (x) {
+    var w = Math.round((x.plays / max) * 100);
+    return '<div class="row" style="padding:8px 12px"><div class="mut" style="width:28px">' + x.label + '</div>' +
+      '<div style="flex:1;background:#2a2138;border-radius:4px;height:10px;overflow:hidden">' +
+      '<div style="width:' + w + '%;height:10px;background:#f5a524"></div></div>' +
+      '<div style="width:46px;text-align:right;font-weight:700">' + x.plays + '</div></div>';
+  }).join('');
+
+  document.getElementById('gseries').innerHTML = d.series.length ? d.series.map(function (x) {
+    return '<div class="row"><div class="top"><div>' +
+      '<div class="nm">' + esc(x.title) + (x.status !== 'approved' ? '<span class="st req">' + x.status + '</span>' : '') + '</div>' +
+      '<div class="mut">' + esc(x.creator) + ' \u00b7 ' + esc(x.genre) + ' \u00b7 ' + x.episodes + ' eps</div></div>' +
+      '<div class="acc" style="font-weight:800">' + x.plays + ' plays</div></div>' +
+      '<div class="grid"><span>7 din: <b>' + x.plays7d + '</b></span>' +
+      '<span>Sunne wale: <b>' + x.listeners + '</b></span>' +
+      '<span>Paid: <b>' + x.paidUnlocks + '</b></span>' +
+      '<span>Ad: <b>' + x.adUnlocks + '</b></span>' +
+      '<span>Revenue: <b>' + money(x.revenueInr) + '</b></span></div></div>';
+  }).join('') : '<div class="empty">Abhi koi data nahi.</div>';
+
+  document.getElementById('gcreators').innerHTML = d.creators.length ? d.creators.map(function (c) {
+    return '<div class="row"><div class="top"><div>' +
+      '<div class="nm">' + esc(c.creator) + '</div>' +
+      '<div class="mut">' + c.series + ' series \u00b7 ' + c.plays + ' plays \u00b7 ' + c.plays7d + ' (7 din)</div></div>' +
+      '<div class="acc" style="font-weight:800">' + c.listeners + ' listeners</div></div>' +
+      '<div class="grid"><span>Paid unlocks: <b>' + c.paidUnlocks + '</b></span>' +
+      '<span>Ad unlocks: <b>' + c.adUnlocks + '</b></span>' +
+      '<span>Revenue: <b>' + money(c.revenueInr) + '</b></span></div></div>';
   }).join('') : '<div class="empty">Abhi koi creator nahi.</div>';
 }
 
@@ -1429,7 +1585,7 @@ document.addEventListener('click', async function (e) {
   loadOverview(); loadPayouts();
 });
 
-function loadAll() { loadOverview(); loadPayouts(); loadUsers(); loadSeries(); loadQueue(); }
+function loadAll() { loadOverview(); loadPayouts(); loadUsers(); loadSeries(); loadQueue(); loadGrowth(); }
 loadAll(); setInterval(loadAll, 30000);
 </script></body></html>`;
 
