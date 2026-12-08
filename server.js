@@ -459,7 +459,7 @@ function seriesView(s, u) {
   const owner = db.users.find(function (x) { return x.id === s.userId; });
   return {
     id: s.id, title: s.title, genre: s.genre, desc: s.desc, c1: s.c1, c2: s.c2,
-    creator: owner ? owner.name : (s.creatorName || "PocketPro Originals"),
+    creator: s.creatorName || (owner ? owner.name : "PocketPro Originals"),
     creatorId: s.userId, mine: !!(u && s.userId === u.id),
     status: s.status || "approved",
     coverUrl: s.hasCover ? ("/cover/" + s.id) : "",
@@ -566,7 +566,10 @@ app.post("/api/series", requireUser, function (req, res) {
     id: store.id("s"), userId: req.user.id, title: title,
     genre: String(b.genre || "Drama").slice(0, 24),
     desc: String(b.desc || "").trim().slice(0, 300) || "Nayi audio series.",
-    c1: p[0], c2: p[1], status: "pending", createdAt: Date.now()
+    c1: p[0], c2: p[1],
+    status: isAdminUser(req.user) ? "approved" : "pending",
+    creatorName: isAdminUser(req.user) ? "PocketPro Originals" : "",
+    createdAt: Date.now()
   };
   db.series.push(s);
   store.save();
@@ -648,9 +651,10 @@ app.post("/api/episodes/:id/publish", requireUser, function (req, res) {
   const s = db.series.find(function (x) { return x.id === ep.seriesId; });
   if (!s || s.userId !== req.user.id) return res.status(403).json({ error: "Yeh aapka episode nahi hai" });
   if (storage.mode === "local" && !ep.hasFile) return res.status(400).json({ error: "Audio file upload nahi hui" });
-  ep.status = "pending";
+  const adminPublish = isAdminUser(req.user);
+  ep.status = adminPublish ? "published" : "pending";
   store.save();
-  res.json({ ok: true, pending: true, series: seriesView(s, req.user) });
+  res.json({ ok: true, pending: !adminPublish, series: seriesView(s, req.user) });
 });
 
 app.delete("/api/episodes/:id", requireUser, function (req, res) {
@@ -898,7 +902,7 @@ app.get("/api/admin/growth", function (req, res) {
     });
     return {
       id: s.id, title: s.title, genre: s.genre,
-      creator: owner ? owner.name : (s.creatorName || "PocketPro Originals"),
+      creator: s.creatorName || (owner ? owner.name : "PocketPro Originals"),
       status: s.status || "approved",
       episodes: eps.length,
       plays: eps.reduce(function (a, e) { return a + (e.plays || 0); }, 0),
@@ -1049,7 +1053,7 @@ app.get("/api/admin/series", function (req, res) {
     const eps = db.episodes.filter(function (e) { return e.seriesId === s.id && e.status === "published"; });
     return {
       id: s.id, title: s.title, genre: s.genre,
-      creator: owner ? owner.name : (s.creatorName || "PocketPro Originals"),
+      creator: s.creatorName || (owner ? owner.name : "PocketPro Originals"),
       episodes: eps.length,
       plays: eps.reduce(function (a, e) { return a + (e.plays || 0); }, 0),
       promoted: !!(s.promoted && (!s.promotedUntil || s.promotedUntil > Date.now())),
@@ -1357,6 +1361,7 @@ input#q,#pane-notify input,#pane-notify textarea{width:100%;box-sizing:border-bo
   <button class="tab on" data-tab="overview">Overview</button>
   <button class="tab" data-tab="growth">Growth</button>
   <button class="tab" data-tab="notify">Notify</button>
+  <button class="tab" data-tab="upload">Upload</button>
   <button class="tab" data-tab="promote">Promote</button>
   <button class="tab" data-tab="queue">Approval</button>
   <button class="tab" data-tab="users">Users</button>
@@ -1377,6 +1382,26 @@ input#q,#pane-notify input,#pane-notify textarea{width:100%;box-sizing:border-bo
   <div id="gseries"></div>
   <h2>Top creators (audience)</h2>
   <div id="gcreators"></div>
+</div>
+
+<div class="pane" id="pane-upload">
+  <div id="ulogin">
+    <h2>Admin login (upload ke liye)</h2>
+    <p class="mut">Jo mobile number ADMIN_PHONES me hai, usse login karo. Uske baad series seedha LIVE jayegi.</p>
+    <input id="uphone" placeholder="Admin mobile number" inputmode="numeric">
+    <button class="ok" id="uloginBtn">Login</button>
+    <p class="mut" id="ustatus"></p>
+  </div>
+  <div id="uforms" style="display:none">
+    <h2>Nayi series</h2>
+    <input id="stitle" placeholder="Series ka naam">
+    <input id="sgenre" placeholder="Genre (Thriller / Romance / Drama)">
+    <input id="sdesc" placeholder="Chhoti description">
+    <button class="ok" id="screate">Series banao</button>
+    <p class="mut" id="smsg"></p>
+    <h2>Meri series</h2>
+    <div id="slist"></div>
+  </div>
 </div>
 
 <div class="pane" id="pane-notify">
@@ -1432,6 +1457,7 @@ document.querySelectorAll('.tab').forEach(function (t) {
     t.classList.add('on');
     var pane = document.getElementById('pane-' + t.getAttribute('data-tab'));
     if (pane) pane.classList.add('on');
+    if (t.getAttribute('data-tab') === 'upload') showUpload();
   });
 });
 
@@ -1683,6 +1709,138 @@ document.addEventListener('click', async function (e) {
   var d = await r.json();
   if (!r.ok) { alert(d.error || 'Error'); b.disabled = false; return; }
   loadOverview(); loadPayouts();
+});
+
+var utoken = localStorage.getItem('pp_admin_token') || '';
+
+function uauth() { return { 'Authorization': 'Bearer ' + utoken }; }
+function ujson() { return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + utoken }; }
+
+function showUpload() {
+  if (utoken) {
+    document.getElementById('ulogin').style.display = 'none';
+    document.getElementById('uforms').style.display = 'block';
+    loadMySeries();
+  } else {
+    document.getElementById('ulogin').style.display = 'block';
+    document.getElementById('uforms').style.display = 'none';
+  }
+}
+
+document.getElementById('uloginBtn').addEventListener('click', async function () {
+  var phone = document.getElementById('uphone').value.trim();
+  if (!phone) { alert('Mobile number daalein'); return; }
+  var r = await fetch('/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'PocketPro Team', phone: phone })
+  });
+  var d = await r.json();
+  if (!r.ok) { alert(d.error || 'Login fail'); return; }
+  utoken = d.token;
+  localStorage.setItem('pp_admin_token', utoken);
+  document.getElementById('ustatus').textContent = d.user.isAdmin
+    ? 'Logged in (admin) — series seedha live jayegi'
+    : 'Logged in, par ye number ADMIN_PHONES me nahi hai — series approval me jayegi';
+  showUpload();
+});
+
+document.getElementById('screate').addEventListener('click', async function () {
+  var title = document.getElementById('stitle').value.trim();
+  if (!title) { alert('Series ka naam likhiye'); return; }
+  var r = await fetch('/api/series', {
+    method: 'POST', headers: ujson(),
+    body: JSON.stringify({
+      title: title,
+      genre: document.getElementById('sgenre').value.trim() || 'Drama',
+      desc: document.getElementById('sdesc').value.trim()
+    })
+  });
+  var d = await r.json();
+  if (!r.ok) { alert(d.error || 'Error'); return; }
+  document.getElementById('stitle').value = '';
+  document.getElementById('sgenre').value = '';
+  document.getElementById('sdesc').value = '';
+  document.getElementById('smsg').textContent = 'Series ban gayi — status: ' + (d.series.status || 'approved');
+  loadMySeries();
+});
+
+async function loadMySeries() {
+  var box = document.getElementById('slist');
+  var r = await fetch('/api/bootstrap', { headers: uauth() });
+  if (!r.ok) { box.innerHTML = '<div class="empty">Login dobara karein</div>'; return; }
+  var d = await r.json();
+  var mine = (d.series || []).filter(function (s) { return s.mine; });
+  box.innerHTML = mine.length ? mine.map(function (s) {
+    return '<div class="row"><div class="top"><div>' +
+      '<div class="nm">' + esc(s.title) + ' <span class="st ' + ((s.status || 'approved') === 'approved' ? 'paid' : 'req') + '">' + (s.status || 'approved') + '</span></div>' +
+      '<div class="mut">' + s.episodes.length + ' episodes \u00b7 ' + esc(s.genre) + '</div></div></div>' +
+      '<div style="margin-top:8px"><label class="gh" style="display:inline-block;padding:8px 13px;border-radius:8px;cursor:pointer;margin:0">' +
+      'Cover (JPG/PNG)<input type="file" accept="image/jpeg,image/png" style="display:none" data-cover="' + s.id + '"></label></div>' +
+      '<div style="margin-top:8px"><input placeholder="Episode title" data-eptitle="' + s.id + '">' +
+      '<input placeholder="Price (0 = free)" data-epprice="' + s.id + '" inputmode="numeric">' +
+      '<label class="gh" style="display:inline-block;padding:8px 13px;border-radius:8px;cursor:pointer;margin:0">' +
+      'Audio chuno + upload<input type="file" accept="audio/*" style="display:none" data-epaudio="' + s.id + '"></label></div>' +
+      '</div>';
+  }).join('') : '<div class="empty">Abhi koi series nahi \u2014 upar se banao.</div>';
+}
+
+function probeDur(file) {
+  return new Promise(function (resolve) {
+    try {
+      var url = URL.createObjectURL(file);
+      var a = new Audio();
+      a.preload = 'metadata';
+      a.onloadedmetadata = function () { resolve(Math.round(a.duration || 0)); URL.revokeObjectURL(url); };
+      a.onerror = function () { resolve(0); URL.revokeObjectURL(url); };
+      a.src = url;
+    } catch (e) { resolve(0); }
+  });
+}
+
+document.addEventListener('change', async function (e) {
+  var t = e.target;
+  if (!t || !t.dataset) return;
+
+  if (t.dataset.cover) {
+    var f = t.files && t.files[0];
+    if (!f) return;
+    if (['image/jpeg', 'image/jpg', 'image/png'].indexOf(String(f.type).toLowerCase()) < 0) { alert('Sirf JPG ya PNG'); return; }
+    var rc = await fetch('/api/series/' + t.dataset.cover + '/cover', {
+      method: 'PUT', headers: { 'Content-Type': f.type, 'Authorization': 'Bearer ' + utoken }, body: f
+    });
+    var dc = await rc.json();
+    if (!rc.ok) { alert(dc.error || 'Cover fail'); return; }
+    alert('Cover lag gaya');
+    loadMySeries();
+    return;
+  }
+
+  if (t.dataset.epaudio) {
+    var sid = t.dataset.epaudio;
+    var file = t.files && t.files[0];
+    if (!file) return;
+    var titleEl = document.querySelector('[data-eptitle="' + sid + '"]');
+    var priceEl = document.querySelector('[data-epprice="' + sid + '"]');
+    var title = (titleEl && titleEl.value.trim()) || 'Episode';
+    var price = parseInt((priceEl && priceEl.value) || '0', 10) || 0;
+    var dur = await probeDur(file);
+    var rm = await fetch('/api/episodes', {
+      method: 'POST', headers: ujson(),
+      body: JSON.stringify({ seriesId: sid, title: title, free: price <= 0, price: price, dur: dur, mime: file.type || 'audio/mpeg', size: file.size })
+    });
+    var dm = await rm.json();
+    if (!rm.ok) { alert(dm.error || 'Episode create fail'); return; }
+    var up = dm.upload;
+    var hd = Object.assign({}, up.headers || {});
+    if (up.mode === 'local') hd['Authorization'] = 'Bearer ' + utoken;
+    var ru = await fetch(up.url, { method: up.method || 'PUT', headers: hd, body: file });
+    if (!ru.ok) { alert('Audio upload fail (' + ru.status + ')'); return; }
+    var rp = await fetch('/api/episodes/' + dm.episode.id + '/publish', { method: 'POST', headers: ujson(), body: '{}' });
+    var dp = await rp.json();
+    if (!rp.ok) { alert(dp.error || 'Publish fail'); return; }
+    alert(dp.pending ? 'Episode approval ke liye bheja gaya' : 'Episode LIVE ho gaya');
+    loadMySeries();
+  }
 });
 
 async function loadNotifs() {
