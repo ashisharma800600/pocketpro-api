@@ -1662,6 +1662,7 @@ document.addEventListener('click', async function (e) {
   var action = b.getAttribute('data-act');
   var id = b.getAttribute('data-id');
 
+  if (action === 'u-logout') { uploadSeriesId = null; uLogout('Logout ho gaya — dobara login karein'); return; }
   if (action === 'us-open') { uploadSeriesId = id; renderSeriesDetail(); return; }
   if (action === 'us-back') { uploadSeriesId = null; renderSeriesList(); return; }
 
@@ -1721,6 +1722,7 @@ function ujson() { return { 'Content-Type': 'application/json', 'Authorization':
 
 function showUpload() {
   if (utoken) {
+    document.getElementById('ustatus').textContent = 'Logged in';
     document.getElementById('ulogin').style.display = 'none';
     document.getElementById('uforms').style.display = 'block';
     loadMySeries();
@@ -1769,10 +1771,20 @@ document.getElementById('screate').addEventListener('click', async function () {
 
 var uploadSeriesId = null;
 
+function uLogout(msg) {
+  utoken = '';
+  localStorage.removeItem('pp_admin_token');
+  document.getElementById('ulogin').style.display = 'block';
+  document.getElementById('uforms').style.display = 'none';
+  document.getElementById('ustatus').textContent = msg || 'Login karein';
+}
+
 async function fetchMine() {
   var r = await fetch('/api/bootstrap', { headers: uauth() });
+  if (r.status === 401) { uLogout('Session khatam ho gaya — dobara login karein'); return null; }
   if (!r.ok) return null;
   var d = await r.json();
+  if (!d.user) { uLogout('Session khatam - dobara login karein'); return null; }
   return (d.series || []).filter(function (s) { return s.mine; });
 }
 
@@ -1785,13 +1797,16 @@ async function renderSeriesList() {
   var box = document.getElementById('slist');
   var mine = await fetchMine();
   if (!mine) { box.innerHTML = '<div class="empty">Login dobara karein</div>'; return; }
-  box.innerHTML = mine.length ? mine.map(function (s) {
+  var head = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+    '<div class="mut">Logged in as admin</div>' +
+    '<button class="gh" data-act="u-logout" style="margin:0;padding:6px 10px;font-size:12px">Logout</button></div>';
+  box.innerHTML = head + (mine.length ? mine.map(function (s) {
     return '<div class="row" data-act="us-open" data-id="' + s.id + '" style="cursor:pointer">' +
       '<div class="top"><div>' +
         '<div class="nm">' + esc(s.title) + ' <span class="st ' + ((s.status || 'approved') === 'approved' ? 'paid' : 'req') + '">' + (s.status || 'approved') + '</span></div>' +
         '<div class="mut">' + s.episodes.length + ' episodes \u00b7 ' + esc(s.genre) + '</div>' +
       '</div><div class="mut" style="font-size:18px">\u203a</div></div></div>';
-  }).join('') : '<div class="empty">Abhi koi series nahi \u2014 upar se banao.</div>';
+  }).join('') : '<div class="empty">Abhi koi series nahi \u2014 upar se banao.</div>');
 }
 
 async function renderSeriesDetail() {
@@ -1809,7 +1824,10 @@ async function renderSeriesDetail() {
   }).join('');
 
   box.innerHTML = '<div class="row">' +
-    '<button class="gh" data-act="us-back" style="margin:0 0 12px">\u2039 Wapas</button>' +
+    '<div style="display:flex;gap:8px;margin-bottom:12px">' +
+      '<button class="gh" data-act="us-back" style="margin:0">\u2039 Wapas</button>' +
+      '<button class="gh" data-act="u-logout" style="margin:0">Logout</button>' +
+    '</div>' +
     '<div class="nm" style="font-size:16px">' + esc(s.title) +
       ' <span class="st ' + ((s.status || 'approved') === 'approved' ? 'paid' : 'req') + '">' + (s.status || 'approved') + '</span></div>' +
     '<div class="mut">' + s.episodes.length + ' episodes \u00b7 ' + esc(s.genre) + '</div>' +
