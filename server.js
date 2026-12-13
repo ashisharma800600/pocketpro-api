@@ -85,7 +85,7 @@ const mode = BUCKET ? "s3" : "local";
 
 let s3 = null, signer = null, PutObjectCommand = null, GetObjectCommand = null;
 if (mode === "s3") {
-  const { S3Client } = require("@aws-sdk/client-s3");
+  const { S3Client, HeadObjectCommand } = require("@aws-sdk/client-s3");
   const presign = require("@aws-sdk/s3-request-presigner");
   ({ PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3"));
   signer = presign.getSignedUrl;
@@ -125,6 +125,10 @@ async function presignPut(key, contentType) {
   }), { expiresIn: 900 });
 }
 
+async function headObject(key) {
+  return s3.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key }));
+}
+
 async function getStream(key, range) {
   const params = { Bucket: BUCKET, Key: key };
   if (range) params.Range = range;
@@ -147,7 +151,7 @@ async function putBuffer(key, buffer, contentType) {
 }
 
 module.exports = {
-  mode, putFile, readFile, exists, presignPut, presignGet, putBuffer, getStream,
+  mode, putFile, readFile, exists, presignPut, presignGet, putBuffer, getStream, headObject,
   MEDIA_DIR, BUCKET
 };
 
@@ -826,6 +830,21 @@ app.get("/sw.js", function (req, res) {
     "  e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request).then(res=>{const cp=res.clone();caches.open(C).then(c=>c.put(e.request,cp));return res;}).catch(()=>caches.match('/'))));",
     "});"
   ].join("\n"));
+});
+
+app.get("/api/debug/media/:id", async function (req, res) {
+  const ep = db.episodes.find(function (x) { return x.id === req.params.id; });
+  if (!ep) return res.status(404).json({ error: "episode nahi mila", id: req.params.id });
+  const out = { storage: storage.mode, bucket: storage.BUCKET || "(none)", key: ep.key || "(none)", hasFile: !!ep.hasFile };
+  if (storage.mode === "s3" && ep.key) {
+    try {
+      const h = await storage.headObject(ep.key);
+      out.r2 = { exists: true, size: h.ContentLength, type: h.ContentType };
+    } catch (e) {
+      out.r2 = { exists: false, error: (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : String(e)) };
+    }
+  }
+  res.json(out);
 });
 
 app.get("/media/:id", async function (req, res) {
