@@ -832,6 +832,27 @@ app.get("/sw.js", function (req, res) {
   ].join("\n"));
 });
 
+app.get("/api/debug/latest", async function (req, res) {
+  const eps = db.episodes.slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  const ep = eps[0];
+  if (!ep) return res.json({ storage: storage.mode, bucket: storage.BUCKET || "(none)", episodes: 0, error: "koi episode nahi" });
+  const sr = db.series.find(function (x) { return x.id === ep.seriesId; });
+  const out = {
+    storage: storage.mode, bucket: storage.BUCKET || "(none)",
+    episode: { id: ep.id, title: ep.title, series: sr ? sr.title : "?", demo: !!ep.demo },
+    key: ep.key || "(none)", hasFile: !!ep.hasFile
+  };
+  if (storage.mode === "s3" && ep.key) {
+    try {
+      const h = await storage.headObject(ep.key);
+      out.r2 = { exists: true, size: h.ContentLength, type: h.ContentType };
+    } catch (e) {
+      out.r2 = { exists: false, error: (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : String(e)) };
+    }
+  }
+  res.json(out);
+});
+
 app.get("/api/debug/media/:id", async function (req, res) {
   const ep = db.episodes.find(function (x) { return x.id === req.params.id; });
   if (!ep) return res.status(404).json({ error: "episode nahi mila", id: req.params.id });
