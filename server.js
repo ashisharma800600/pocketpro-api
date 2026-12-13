@@ -28,6 +28,18 @@ const fs = require("fs");
 const path = require("path");
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
+const PG_URL = process.env.DATABASE_URL || "";
+let pool = null;
+if (PG_URL) {
+  try {
+    const { Pool } = require("pg");
+    pool = new Pool({
+      connectionString: PG_URL,
+      ssl: PG_URL.indexOf("localhost") > -1 ? false : { rejectUnauthorized: false },
+      max: 3
+    });
+  } catch (e) { console.error("store: pg module nahi mila —", e.message); }
+}
 const DB_FILE = path.join(DATA_DIR, "db.json");
 const EMPTY = { users: [], series: [], episodes: [], unlocks: [], ledger: [], events: [], payouts: [], orders: [], adTokens: [], notifications: [] };
 
@@ -47,11 +59,48 @@ function load() {
 
 function get() { if (!db) load(); return db; }
 
+function applyData(src) {
+  if (!db) db = JSON.parse(JSON.stringify(EMPTY));
+  Object.keys(EMPTY).forEach(function (k) { db[k] = Array.isArray(src[k]) ? src[k] : []; });
+  Object.keys(src).forEach(function (k) { if (!(k in EMPTY)) db[k] = src[k]; });
+}
+
+async function pgSave() {
+  if (!pool) return;
+  await pool.query(
+    "INSERT INTO app_state (id, data, updated_at) VALUES (1, $1::jsonb, now()) " +
+    "ON CONFLICT (id) DO UPDATE SET data = $1::jsonb, updated_at = now()",
+    [JSON.stringify(db)]
+  );
+}
+
+async function init() {
+  if (!db) load();
+  if (!pool) return db;
+  try {
+    await pool.query("CREATE TABLE IF NOT EXISTS app_state (id int primary key, data jsonb not null, updated_at timestamptz default now())");
+    const r = await pool.query("SELECT data FROM app_state WHERE id = 1");
+    if (r.rows[0] && r.rows[0].data) {
+      applyData(r.rows[0].data);
+      console.log("store: Postgres se data load hua (users: " + db.users.length + ", series: " + db.series.length + ")");
+    } else {
+      await pgSave();
+      console.log("store: Postgres me naya state bana");
+    }
+  } catch (e) {
+    console.error("store: Postgres load fail —", e.message);
+  }
+  return db;
+}
+
 function flush() {
   if (!db) return;
-  const tmp = DB_FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
-  fs.renameSync(tmp, DB_FILE);
+  try {
+    const tmp = DB_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
+    fs.renameSync(tmp, DB_FILE);
+  } catch (e) {}
+  if (pool) pgSave().catch(function (e) { console.error("store: Postgres save fail —", e.message); });
 }
 
 function save() {
@@ -66,7 +115,7 @@ process.on("exit", function () { try { flush(); } catch (e) {} });
 process.on("SIGINT", function () { try { flush(); } catch (e) {} process.exit(0); });
 process.on("SIGTERM", function () { try { flush(); } catch (e) {} process.exit(0); });
 
-module.exports = { get: get, save: save, flush: flush, id: id, DATA_DIR: DATA_DIR };
+module.exports = { get: get, save: save, flush: flush, id: id, init: init, DATA_DIR: DATA_DIR, pg: !!pool };
 
 });
 
@@ -2257,6 +2306,11 @@ app.get("/api/health", function (req, res) {
   res.json({ ok: true, storage: storage.mode, series: db.series.length, episodes: db.episodes.length, uptime: process.uptime() });
 });
 
-app.listen(PORT, function () {
-  console.log("PocketPro API on http://localhost:" + PORT + "  (storage: " + storage.mode + ")");
+store.init().then(function () {
+  app.listen(PORT, function () {
+    console.log("PocketPro API on http://localhost:" + PORT + "  (storage: " + storage.mode + ", db: " + (store.pg ? "postgres" : "file") + ")");
+  });
+}).catch(function (e) {
+  console.error("Boot fail:", e.message);
+  app.listen(PORT, function () { console.log("PocketPro API (db init fail) on " + PORT); });
 });
