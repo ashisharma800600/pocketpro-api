@@ -30,6 +30,7 @@ const path = require("path");
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const PG_URL = process.env.DATABASE_URL || "";
 let pool = null;
+const pgState = { connected: false, lastError: null, lastSaveAt: 0, lastLoadAt: 0 };
 if (PG_URL) {
   try {
     const { Pool } = require("pg");
@@ -72,6 +73,8 @@ async function pgSave() {
     "ON CONFLICT (id) DO UPDATE SET data = $1::jsonb, updated_at = now()",
     [JSON.stringify(db)]
   );
+  pgState.lastSaveAt = Date.now();
+  pgState.lastError = null;
 }
 
 async function init() {
@@ -82,12 +85,16 @@ async function init() {
     const r = await pool.query("SELECT data FROM app_state WHERE id = 1");
     if (r.rows[0] && r.rows[0].data) {
       applyData(r.rows[0].data);
+      pgState.connected = true;
+      pgState.lastLoadAt = Date.now();
       console.log("store: Postgres se data load hua (users: " + db.users.length + ", series: " + db.series.length + ")");
     } else {
       await pgSave();
       console.log("store: Postgres me naya state bana");
     }
   } catch (e) {
+    pgState.connected = false;
+    pgState.lastError = e.message;
     console.error("store: Postgres load fail —", e.message);
   }
   return db;
@@ -100,7 +107,7 @@ function flush() {
     fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
     fs.renameSync(tmp, DB_FILE);
   } catch (e) {}
-  if (pool) pgSave().catch(function (e) { console.error("store: Postgres save fail —", e.message); });
+  if (pool) pgSave().catch(function (e) { pgState.lastError = e.message; console.error("store: Postgres save fail —", e.message); });
 }
 
 function save() {
@@ -115,7 +122,25 @@ process.on("exit", function () { try { flush(); } catch (e) {} });
 process.on("SIGINT", function () { try { flush(); } catch (e) {} process.exit(0); });
 process.on("SIGTERM", function () { try { flush(); } catch (e) {} process.exit(0); });
 
-module.exports = { get: get, save: save, flush: flush, id: id, init: init, DATA_DIR: DATA_DIR, pg: !!pool };
+async function pgInfo() {
+  if (!pool) return { mode: "file" };
+  try {
+    const r = await pool.query("SELECT data, updated_at FROM app_state WHERE id = 1");
+    const row = r.rows[0];
+    return {
+      mode: "postgres", connected: pgState.connected,
+      lastError: pgState.lastError,
+      updatedAt: row ? row.updated_at : null,
+      users: row ? (row.data.users || []).length : 0,
+      series: row ? (row.data.series || []).length : 0,
+      episodes: row ? (row.data.episodes || []).length : 0
+    };
+  } catch (e) {
+    return { mode: "postgres", connected: pgState.connected, error: e.message };
+  }
+}
+
+module.exports = { get: get, save: save, flush: flush, id: id, init: init, pgInfo: pgInfo, pgState: pgState, DATA_DIR: DATA_DIR, pg: !!pool };
 
 });
 
@@ -883,6 +908,11 @@ app.get("/sw.js", function (req, res) {
     "  e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request).then(res=>{const cp=res.clone();caches.open(C).then(c=>c.put(e.request,cp));return res;}).catch(()=>caches.match('/'))));",
     "});"
   ].join("\n"));
+});
+
+app.get("/api/debug/db", async function (req, res) {
+  const info = await store.pgInfo();
+  res.json({ storage: storage.mode, pg: info, memory: { users: db.users.length, series: db.series.length, episodes: db.episodes.length } });
 });
 
 app.get("/api/debug/latest", async function (req, res) {
@@ -2303,7 +2333,7 @@ app.get("/admin", function (req, res) {
 });
 
 app.get("/api/health", function (req, res) {
-  res.json({ ok: true, storage: storage.mode, db: (store.pg ? "postgres" : "file"), series: db.series.length, episodes: db.episodes.length, uptime: process.uptime() });
+  res.json({ ok: true, storage: storage.mode, db: (store.pg ? "postgres" : "file"), dbConnected: !!(store.pgState && store.pgState.connected), dbError: (store.pgState && store.pgState.lastError) || null, lastSaveAt: (store.pgState && store.pgState.lastSaveAt) || 0, series: db.series.length, episodes: db.episodes.length, uptime: process.uptime() });
 });
 
 store.init().then(function () {
