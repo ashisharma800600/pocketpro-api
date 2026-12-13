@@ -881,12 +881,18 @@ app.get("/media/:id", async function (req, res) {
   if (storage.mode === "s3") {
     try {
       const obj = await storage.getStream(ep.key, req.headers.range);
+      const chunks = [];
+      await new Promise(function (resolve, reject) {
+        obj.Body.on("data", function (c) { chunks.push(c); });
+        obj.Body.on("end", resolve);
+        obj.Body.on("error", reject);
+      });
+      const buf = Buffer.concat(chunks);
       res.set("Content-Type", obj.ContentType || ep.mime || "audio/mpeg");
       res.set("Accept-Ranges", "bytes");
-      if (obj.ContentLength) res.set("Content-Length", String(obj.ContentLength));
       if (obj.ContentRange) { res.status(206); res.set("Content-Range", obj.ContentRange); }
-      obj.Body.pipe(res);
-      return;
+      res.set("Content-Length", String(buf.length));
+      return res.send(buf);
     } catch (e) {
       return res.status(502).json({ error: "Storage error: " + (e && e.message ? e.message : String(e)) });
     }
