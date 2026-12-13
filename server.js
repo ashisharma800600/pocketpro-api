@@ -492,7 +492,6 @@ function creatorStats(user) {
 }
 
 const db = store.get();
-seed.ensure(db, store);
 
 app.use(express.json({
   limit: "1mb",
@@ -2337,10 +2336,12 @@ app.get("/api/health", function (req, res) {
 });
 
 store.init().then(function () {
+  seed.ensure(db, store);
   app.listen(PORT, function () {
     console.log("PocketPro API on http://localhost:" + PORT + "  (storage: " + storage.mode + ", db: " + (store.pg ? "postgres" : "file") + ")");
   });
 }).catch(function (e) {
   console.error("Boot fail:", e.message);
+  try { seed.ensure(db, store); } catch (e2) {}
   app.listen(PORT, function () { console.log("PocketPro API (db init fail) on " + PORT); });
 });
