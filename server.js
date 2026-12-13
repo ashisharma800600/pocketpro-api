@@ -125,6 +125,12 @@ async function presignPut(key, contentType) {
   }), { expiresIn: 900 });
 }
 
+async function getStream(key, range) {
+  const params = { Bucket: BUCKET, Key: key };
+  if (range) params.Range = range;
+  return s3.send(new GetObjectCommand(params));
+}
+
 async function presignGet(key) {
   return signer(s3, new GetObjectCommand({ Bucket: BUCKET, Key: key }), { expiresIn: 3600 });
 }
@@ -141,7 +147,7 @@ async function putBuffer(key, buffer, contentType) {
 }
 
 module.exports = {
-  mode, putFile, readFile, exists, presignPut, presignGet, putBuffer,
+  mode, putFile, readFile, exists, presignPut, presignGet, putBuffer, getStream,
   MEDIA_DIR, BUCKET
 };
 
@@ -830,10 +836,15 @@ app.get("/media/:id", async function (req, res) {
 
   if (storage.mode === "s3") {
     try {
-      const url = await storage.presignGet(ep.key);
-      return res.redirect(302, url);
+      const obj = await storage.getStream(ep.key, req.headers.range);
+      res.set("Content-Type", obj.ContentType || ep.mime || "audio/mpeg");
+      res.set("Accept-Ranges", "bytes");
+      if (obj.ContentLength) res.set("Content-Length", String(obj.ContentLength));
+      if (obj.ContentRange) { res.status(206); res.set("Content-Range", obj.ContentRange); }
+      obj.Body.pipe(res);
+      return;
     } catch (e) {
-      return res.status(502).send("Storage error: " + e.message);
+      return res.status(502).json({ error: "Storage error: " + (e && e.message ? e.message : String(e)) });
     }
   }
 
