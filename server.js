@@ -83,11 +83,11 @@ const MEDIA_DIR = path.join(DATA_DIR, "media");
 const BUCKET = process.env.S3_BUCKET || "";
 const mode = BUCKET ? "s3" : "local";
 
-let s3 = null, signer = null, PutObjectCommand = null, GetObjectCommand = null;
+let s3 = null, signer = null, PutObjectCommand = null, GetObjectCommand = null, HeadObjectCommand = null;
 if (mode === "s3") {
-  const { S3Client, HeadObjectCommand } = require("@aws-sdk/client-s3");
+  const { S3Client } = require("@aws-sdk/client-s3");
   const presign = require("@aws-sdk/s3-request-presigner");
-  ({ PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3"));
+  ({ PutObjectCommand, GetObjectCommand, HeadObjectCommand } = require("@aws-sdk/client-s3"));
   signer = presign.getSignedUrl;
   s3 = new S3Client({
     region: process.env.S3_REGION || "auto",
@@ -666,12 +666,16 @@ app.put("/api/episodes/:id/file", requireUser, express.raw({ type: function () {
     res.json({ ok: true, bytes: req.body.length });
   });
 
-app.post("/api/episodes/:id/publish", requireUser, function (req, res) {
+app.post("/api/episodes/:id/publish", requireUser, async function (req, res) {
   const ep = db.episodes.find(function (x) { return x.id === req.params.id; });
   if (!ep) return res.status(404).json({ error: "Episode nahi mila" });
   const s = db.series.find(function (x) { return x.id === ep.seriesId; });
   if (!s || s.userId !== req.user.id) return res.status(403).json({ error: "Yeh aapka episode nahi hai" });
   if (storage.mode === "local" && !ep.hasFile) return res.status(400).json({ error: "Audio file upload nahi hui" });
+  if (storage.mode === "s3" && ep.key) {
+    try { await storage.headObject(ep.key); ep.hasFile = true; }
+    catch (e) { return res.status(400).json({ error: "Audio R2 me nahi mili \u2014 dobara upload karein" }); }
+  }
   const adminPublish = isAdminUser(req.user);
   ep.status = adminPublish ? "published" : "pending";
   store.save();
