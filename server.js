@@ -2303,7 +2303,7 @@ app.get("/admin", function (req, res) {
 });
 
 app.get("/api/health", function (req, res) {
-  res.json({ ok: true, storage: storage.mode, series: db.series.length, episodes: db.episodes.length, uptime: process.uptime() });
+  res.json({ ok: true, storage: storage.mode, db: (store.pg ? "postgres" : "file"), series: db.series.length, episodes: db.episodes.length, uptime: process.uptime() });
 });
 
 store.init().then(function () {
