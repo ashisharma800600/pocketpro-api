@@ -22,8 +22,8 @@ function defineModule(name, fn) {
 
 defineModule("store", function (module, exports, require) {
 "use strict";
-/* Tiny JSON store with atomic writes.
-   Interface is deliberately small so it can be swapped for Postgres (see schema.sql). */
+/* Tiny JSON store with atomic file writes + optional Postgres (Neon) persistence.
+   DATABASE_URL set ho to poora db ek jsonb row me save hota hai. */
 const fs = require("fs");
 const path = require("path");
 
@@ -31,12 +31,30 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
 const EMPTY = { users: [], series: [], episodes: [], unlocks: [], ledger: [], events: [], payouts: [], orders: [], adTokens: [], notifications: [] };
 
+const PG_URL = process.env.DATABASE_URL || "";
+let pool = null;
+const pgState = { connected: false, lastError: null, lastSaveAt: 0, lastLoadAt: 0 };
+
+if (PG_URL) {
+  try {
+    const { Pool } = require("pg");
+    pool = new Pool({
+      connectionString: PG_URL,
+      ssl: PG_URL.indexOf("localhost") > -1 ? false : { rejectUnauthorized: false },
+      max: 3
+    });
+    pool.on("error", function (e) { pgState.lastError = e.message; });
+  } catch (e) {
+    console.error("store: pg module nahi mila —", e.message);
+  }
+}
+
 let db = null;
 let timer = null;
 
 function load() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
   try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
     db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
   } catch (e) {
     db = JSON.parse(JSON.stringify(EMPTY));
@@ -47,11 +65,56 @@ function load() {
 
 function get() { if (!db) load(); return db; }
 
+function applyData(src) {
+  if (!db) db = JSON.parse(JSON.stringify(EMPTY));
+  Object.keys(EMPTY).forEach(function (k) { db[k] = Array.isArray(src[k]) ? src[k] : []; });
+  Object.keys(src).forEach(function (k) { if (!(k in EMPTY)) db[k] = src[k]; });
+}
+
+async function pgSave() {
+  if (!pool || !db) return;
+  await pool.query(
+    "INSERT INTO app_state (id, data, updated_at) VALUES (1, $1::jsonb, now()) " +
+    "ON CONFLICT (id) DO UPDATE SET data = $1::jsonb, updated_at = now()",
+    [JSON.stringify(db)]
+  );
+  pgState.lastSaveAt = Date.now();
+  pgState.lastError = null;
+}
+
+async function init() {
+  if (!db) load();
+  if (!pool) return db;
+  try {
+    await pool.query("CREATE TABLE IF NOT EXISTS app_state (id int primary key, data jsonb not null, updated_at timestamptz default now())");
+    const r = await pool.query("SELECT data FROM app_state WHERE id = 1");
+    if (r.rows[0] && r.rows[0].data) {
+      applyData(r.rows[0].data);
+      pgState.connected = true;
+      pgState.lastLoadAt = Date.now();
+      console.log("store: Postgres se data load hua (users: " + db.users.length + ", series: " + db.series.length + ")");
+    } else {
+      await pgSave();
+      pgState.connected = true;
+      console.log("store: Postgres me naya state bana");
+    }
+  } catch (e) {
+    pgState.connected = false;
+    pgState.lastError = e.message;
+    console.error("store: Postgres load fail —", e.message);
+  }
+  return db;
+}
+
 function flush() {
   if (!db) return;
-  const tmp = DB_FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
-  fs.renameSync(tmp, DB_FILE);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = DB_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
+    fs.renameSync(tmp, DB_FILE);
+  } catch (e) {}
+  if (pool) pgSave().catch(function (e) { pgState.lastError = e.message; console.error("store: Postgres save fail —", e.message); });
 }
 
 function save() {
@@ -62,11 +125,32 @@ function save() {
 
 function id(prefix) { return prefix + Math.random().toString(36).slice(2, 10); }
 
+async function pgInfo() {
+  if (!pool) return { mode: "file" };
+  try {
+    const r = await pool.query("SELECT data, updated_at FROM app_state WHERE id = 1");
+    const row = r.rows[0];
+    return {
+      mode: "postgres", connected: pgState.connected,
+      lastError: pgState.lastError,
+      updatedAt: row ? row.updated_at : null,
+      users: row ? (row.data.users || []).length : 0,
+      series: row ? (row.data.series || []).length : 0,
+      episodes: row ? (row.data.episodes || []).length : 0
+    };
+  } catch (e) {
+    return { mode: "postgres", connected: pgState.connected, error: e.message };
+  }
+}
+
 process.on("exit", function () { try { flush(); } catch (e) {} });
 process.on("SIGINT", function () { try { flush(); } catch (e) {} process.exit(0); });
 process.on("SIGTERM", function () { try { flush(); } catch (e) {} process.exit(0); });
 
-module.exports = { get: get, save: save, flush: flush, id: id, DATA_DIR: DATA_DIR };
+module.exports = {
+  get: get, save: save, flush: flush, id: id, init: init,
+  pgInfo: pgInfo, pgState: pgState, DATA_DIR: DATA_DIR, pg: !!pool
+};
 
 });
 
@@ -83,11 +167,11 @@ const MEDIA_DIR = path.join(DATA_DIR, "media");
 const BUCKET = process.env.S3_BUCKET || "";
 const mode = BUCKET ? "s3" : "local";
 
-let s3 = null, signer = null, PutObjectCommand = null, GetObjectCommand = null;
+let s3 = null, signer = null, PutObjectCommand = null, GetObjectCommand = null, HeadObjectCommand = null;
 if (mode === "s3") {
   const { S3Client } = require("@aws-sdk/client-s3");
   const presign = require("@aws-sdk/s3-request-presigner");
-  ({ PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3"));
+  ({ PutObjectCommand, GetObjectCommand, HeadObjectCommand } = require("@aws-sdk/client-s3"));
   signer = presign.getSignedUrl;
   s3 = new S3Client({
     region: process.env.S3_REGION || "auto",
@@ -129,6 +213,16 @@ async function presignGet(key) {
   return signer(s3, new GetObjectCommand({ Bucket: BUCKET, Key: key }), { expiresIn: 3600 });
 }
 
+async function headObject(key) {
+  return s3.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key }));
+}
+
+async function getStream(key, range) {
+  const params = { Bucket: BUCKET, Key: key };
+  if (range) params.Range = range;
+  return s3.send(new GetObjectCommand(params));
+}
+
 async function putBuffer(key, buffer, contentType) {
   if (mode === "s3") {
     await s3.send(new PutObjectCommand({
@@ -141,7 +235,7 @@ async function putBuffer(key, buffer, contentType) {
 }
 
 module.exports = {
-  mode, putFile, readFile, exists, presignPut, presignGet, putBuffer,
+  mode, putFile, readFile, exists, presignPut, presignGet, putBuffer, getStream, headObject,
   MEDIA_DIR, BUCKET
 };
 
@@ -408,7 +502,6 @@ function creatorStats(user) {
 }
 
 const db = store.get();
-seed.ensure(db, store);
 
 app.use(express.json({
   limit: "1mb",
@@ -656,12 +749,16 @@ app.put("/api/episodes/:id/file", requireUser, express.raw({ type: function () {
     res.json({ ok: true, bytes: req.body.length });
   });
 
-app.post("/api/episodes/:id/publish", requireUser, function (req, res) {
+app.post("/api/episodes/:id/publish", requireUser, async function (req, res) {
   const ep = db.episodes.find(function (x) { return x.id === req.params.id; });
   if (!ep) return res.status(404).json({ error: "Episode nahi mila" });
   const s = db.series.find(function (x) { return x.id === ep.seriesId; });
   if (!s || s.userId !== req.user.id) return res.status(403).json({ error: "Yeh aapka episode nahi hai" });
   if (storage.mode === "local" && !ep.hasFile) return res.status(400).json({ error: "Audio file upload nahi hui" });
+  if (storage.mode === "s3" && ep.key) {
+    try { await storage.headObject(ep.key); ep.hasFile = true; }
+    catch (e) { return res.status(400).json({ error: "Audio R2 me nahi mili \u2014 dobara upload karein" }); }
+  }
   const adminPublish = isAdminUser(req.user);
   ep.status = adminPublish ? "published" : "pending";
   store.save();
@@ -822,6 +919,37 @@ app.get("/sw.js", function (req, res) {
   ].join("\n"));
 });
 
+app.get("/api/debug/db", async function (req, res) {
+  const info = await store.pgInfo();
+  res.json({ storage: storage.mode, pg: info, memory: { users: db.users.length, series: db.series.length, episodes: db.episodes.length } });
+});
+
+app.get("/api/debug/latest", async function (req, res) {
+  const eps = db.episodes.slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  const ep = eps[0];
+  if (!ep) return res.json({ storage: storage.mode, bucket: storage.BUCKET || "(none)", episodes: 0, error: "koi episode nahi" });
+  const sr = db.series.find(function (x) { return x.id === ep.seriesId; });
+  const out = { storage: storage.mode, bucket: storage.BUCKET || "(none)",
+    episode: { id: ep.id, title: ep.title, series: sr ? sr.title : "?", demo: !!ep.demo },
+    key: ep.key || "(none)", hasFile: !!ep.hasFile };
+  if (storage.mode === "s3" && ep.key) {
+    try { const h = await storage.headObject(ep.key); out.r2 = { exists: true, size: h.ContentLength, type: h.ContentType }; }
+    catch (e) { out.r2 = { exists: false, error: (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : String(e)) }; }
+  }
+  res.json(out);
+});
+
+app.get("/api/debug/media/:id", async function (req, res) {
+  const ep = db.episodes.find(function (x) { return x.id === req.params.id; });
+  if (!ep) return res.status(404).json({ error: "episode nahi mila", id: req.params.id });
+  const out = { storage: storage.mode, bucket: storage.BUCKET || "(none)", key: ep.key || "(none)", hasFile: !!ep.hasFile };
+  if (storage.mode === "s3" && ep.key) {
+    try { const h = await storage.headObject(ep.key); out.r2 = { exists: true, size: h.ContentLength, type: h.ContentType }; }
+    catch (e) { out.r2 = { exists: false, error: (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : String(e)) }; }
+  }
+  res.json(out);
+});
+
 app.get("/media/:id", async function (req, res) {
   const ep = db.episodes.find(function (x) { return x.id === req.params.id; });
   if (!ep || !ep.key) return res.status(404).send("Not found");
@@ -830,10 +958,21 @@ app.get("/media/:id", async function (req, res) {
 
   if (storage.mode === "s3") {
     try {
-      const url = await storage.presignGet(ep.key);
-      return res.redirect(302, url);
+      const obj = await storage.getStream(ep.key, req.headers.range);
+      const chunks = [];
+      await new Promise(function (resolve, reject) {
+        obj.Body.on("data", function (c) { chunks.push(c); });
+        obj.Body.on("end", resolve);
+        obj.Body.on("error", reject);
+      });
+      const buf = Buffer.concat(chunks);
+      res.set("Content-Type", obj.ContentType || ep.mime || "audio/mpeg");
+      res.set("Accept-Ranges", "bytes");
+      if (obj.ContentRange) { res.status(206); res.set("Content-Range", obj.ContentRange); }
+      res.set("Content-Length", String(buf.length));
+      return res.send(buf);
     } catch (e) {
-      return res.status(502).send("Storage error: " + e.message);
+      return res.status(502).json({ error: "Storage error: " + (e && e.message ? e.message : String(e)) });
     }
   }
 
@@ -2193,9 +2332,16 @@ app.get("/admin", function (req, res) {
 });
 
 app.get("/api/health", function (req, res) {
-  res.json({ ok: true, storage: storage.mode, series: db.series.length, episodes: db.episodes.length, uptime: process.uptime() });
+  res.json({ ok: true, storage: storage.mode, db: (store.pg ? "postgres" : "file"), dbConnected: !!(store.pgState && store.pgState.connected), dbError: (store.pgState && store.pgState.lastError) || null, lastSaveAt: (store.pgState && store.pgState.lastSaveAt) || 0, series: db.series.length, episodes: db.episodes.length, uptime: process.uptime() });
 });
 
-app.listen(PORT, function () {
-  console.log("PocketPro API on http://localhost:" + PORT + "  (storage: " + storage.mode + ")");
+store.init().then(function () {
+  seed.ensure(db, store);
+  app.listen(PORT, function () {
+    console.log("PocketPro API on http://localhost:" + PORT + "  (storage: " + storage.mode + ", db: " + (store.pg ? "postgres" : "file") + ")");
+  });
+}).catch(function (e) {
+  console.error("Boot fail:", e.message);
+  try { seed.ensure(db, store); } catch (e2) {}
+  app.listen(PORT, function () { console.log("PocketPro API (db init fail) on " + PORT); });
 });
