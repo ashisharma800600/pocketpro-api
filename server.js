@@ -2312,7 +2312,7 @@ document.getElementById('rstFile').addEventListener('change', async function (e)
   loadAll();
 });
 
-function loadAll() { loadOverview(); loadPayouts(); loadUsers(); loadSeries(); loadQueue(); loadGrowth(); loadNotifs(); }
+function loadAll() { loadOverview(); loadPayouts(); loadUsers(); loadSeries(); loadQueue(); loadEmptySeries(); loadGrowth(); loadNotifs(); }
 loadAll(); setInterval(loadAll, 30000);
 </script></body></html>`;
 
