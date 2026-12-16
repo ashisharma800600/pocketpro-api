@@ -1811,7 +1811,7 @@ input#q,#pane-notify input,#pane-notify textarea,#pane-upload input{width:100%;b
 </div>
 
 <div class="pane" id="pane-promote">
-  <p class="mut">Pehle <b>Promote 7 din / 30 din</b> dabao, phir jagah chuno: <b>Slider</b> (sirf upar wala slider), <b>Home tab</b> (sirf Sponsored row), ya <b>Both</b> (dono jagah). <b>Band</b> dabane par promotion poori khatam.</p>
+  <p class="mut">Pehle <b>Promote 7 din / 15 din / 30 din</b> dabao, phir jagah chuno: <b>Slider</b> (sirf upar wala slider), <b>Home tab</b> (sirf Sponsored row), ya <b>Both</b> (dono jagah). <b>Band</b> dabane par promotion poori khatam.</p>
   <div id="series"></div>
 </div>
 
@@ -1967,6 +1967,7 @@ async function loadSeries() {
       '<div class="mut">' + esc(s.creator) + ' \u00b7 ' + esc(s.genre) + ' \u00b7 ' + s.episodes + ' eps \u00b7 ' + s.plays + ' plays' +
       (until ? ' \u00b7 ' + until + ' tak' : '') + '</div></div></div>' +
       '<div><button class="ok" data-act="promo" data-id="' + s.id + '" data-days="7">Promote 7 din</button>' +
+      '<button class="ok" data-act="promo" data-id="' + s.id + '" data-days="15">15 din</button>' +
       '<button class="ok" data-act="promo" data-id="' + s.id + '" data-days="30">30 din</button>' +
       (s.promoted ? '<button class="no" data-act="promo" data-id="' + s.id + '" data-days="0">Band</button>' : '') +
       '<div style="display:flex;gap:6px;margin-top:8px">' +
