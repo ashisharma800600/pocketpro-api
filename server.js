@@ -1889,11 +1889,19 @@ async function loadEmptySeries() {
       '<div class="nm">' + esc(s.title) + '<span class="st req">' + esc(s.status) + '</span></div>' +
       '<div class="mut">' + esc(s.creator) + ' \u00b7 ' + esc(s.genre) + ' \u00b7 0 eps</div></div></div>' +
       '<div style="display:flex;gap:8px;margin-top:8px">' +
-        '<button class="ok" onclick="adminNotifySeries(\'' + s.id + '\')">Notify creator</button>' +
-        '<button class="no" onclick="adminDeleteSeries(\'' + s.id + '\')">Delete</button>' +
+        '<button class="ok" data-ser="' + s.id + '" data-do="notify">Notify creator</button>' +
+        '<button class="no" data-ser="' + s.id + '" data-do="del">Delete</button>' +
       '</div></div>';
   }).join("") : '<div class="empty">Sab series me episode hain.</div>';
 }
+
+document.addEventListener('click', function (e) {
+  var b = e.target.closest ? e.target.closest('[data-ser]') : null;
+  if (!b) return;
+  var id = b.getAttribute('data-ser');
+  if (b.getAttribute('data-do') === 'notify') adminNotifySeries(id);
+  else adminDeleteSeries(id);
+});
 
 async function adminNotifySeries(id) {
   if (!confirm('Creator ko notify karein ki is series me content upload kare ya delete kare?')) return;
