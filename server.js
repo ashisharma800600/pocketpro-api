@@ -600,23 +600,59 @@ function otpKey(phone) { return "otp:" + phone; }
 
 async function sendOtpSms(phone, code) {
   const provider = String(process.env.OTP_PROVIDER || "").toLowerCase();
-  const text = "PocketPro OTP: " + code + " (5 min ke liye valid). Kisi ko na batayein.";
+  const out = { sent: false, provider: provider || "(none)", status: 0, body: "" };
   try {
     if (provider === "fast2sms" && process.env.FAST2SMS_KEY) {
       const r = await fetch("https://www.fast2sms.com/dev/bulkV2?authorization=" + encodeURIComponent(process.env.FAST2SMS_KEY) +
-        "&route=otp&variables_values=" + encodeURIComponent(code) + "&numbers=" + encodeURIComponent(phone));
-      return { sent: r.ok };
+        "&route=otp&variables_values=" + encodeURIComponent(code) + "&numbers=" + encodeURIComponent(phone), { method: "GET" });
+      out.status = r.status;
+      out.body = (await r.text()).slice(0, 200);
+      out.sent = r.ok && /"return"\s*:\s*true/i.test(out.body);
+      return out;
     }
     if (provider === "msg91" && process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) {
-      const r = await fetch("https://control.msg91.com/api/v5/otp?template_id=" + encodeURIComponent(process.env.MSG91_TEMPLATE_ID) +
-        "&mobile=91" + encodeURIComponent(phone) + "&otp=" + encodeURIComponent(code), {
-        headers: { authkey: process.env.MSG91_AUTH_KEY }
-      });
-      return { sent: r.ok };
+      const u = "https://control.msg91.com/api/v5/otp?template_id=" + encodeURIComponent(process.env.MSG91_TEMPLATE_ID) +
+        "&mobile=91" + encodeURIComponent(phone) + "&otp=" + encodeURIComponent(code) +
+        (process.env.MSG91_SENDER_ID ? "&sender=" + encodeURIComponent(process.env.MSG91_SENDER_ID) : "");
+      const r = await fetch(u, { headers: { authkey: process.env.MSG91_AUTH_KEY, "Content-Type": "application/json" } });
+      out.status = r.status;
+      out.body = (await r.text()).slice(0, 200);
+      out.sent = r.ok && /"type"\s*:\s*"success"/i.test(out.body);
+      return out;
     }
-  } catch (e) {}
-  return { sent: false };
+    if (provider === "custom" && process.env.OTP_WEBHOOK_URL) {
+      const r = await fetch(process.env.OTP_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + (process.env.OTP_WEBHOOK_TOKEN || "") },
+        body: JSON.stringify({ phone: phone, code: code, app: "PocketPro" })
+      });
+      out.status = r.status;
+      out.body = (await r.text()).slice(0, 200);
+      out.sent = r.ok;
+      return out;
+    }
+  } catch (e) {
+    out.body = e.message;
+  }
+  return out;
 }
+
+app.get("/api/debug/otp-send", async function (req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
+  const phone = String(req.query.phone || "").replace(/\D/g, "").slice(-10);
+  if (!/^[6-9]\d{9}$/.test(phone)) return res.status(400).json({ error: "phone param sahi nahi (10 digit)" });
+  const r = await sendOtpSms(phone, "123456");
+  res.json({
+    provider: r.provider, sent: r.sent, status: r.status, response: r.body,
+    env: {
+      OTP_PROVIDER: !!process.env.OTP_PROVIDER,
+      FAST2SMS_KEY: !!process.env.FAST2SMS_KEY,
+      MSG91_AUTH_KEY: !!process.env.MSG91_AUTH_KEY,
+      MSG91_TEMPLATE_ID: !!process.env.MSG91_TEMPLATE_ID,
+      OTP_WEBHOOK_URL: !!process.env.OTP_WEBHOOK_URL
+    }
+  });
+});
 
 app.post("/api/auth/signup", function (req, res) {
   const b = req.body || {};
@@ -685,7 +721,9 @@ app.post("/api/auth/otp/request", async function (req, res) {
   });
   const send = await sendOtpSms(phone, code);
   const dev = !send.sent;
-  console.log("OTP " + phone + " -> " + code + (dev ? " (dev mode: SMS provider set nahi hai)" : " (SMS bheja)"));
+  console.log("OTP " + phone + " -> " + code + " | provider=" + send.provider + " status=" + send.status +
+    (send.body ? " resp=" + send.body : "") + (dev ? " (DEV MODE)" : " (SMS bheja)"));
+  if (dev && send.status) console.error("OTP SMS fail — provider response:", send.body);
   res.json({ ok: true, dev: dev, code: dev ? code : undefined, ttl: Math.round(OTP_TTL_MS / 1000) });
 });
 
