@@ -2009,6 +2009,32 @@ const ADMIN_HTML = `<!doctype html>
   .pane h2:first-child{margin-top:4px}
   .pane .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
   .pane .cards > div{background:#12101a;border:1px solid #241c2e;border-radius:16px;padding:14px}
+  /* --- animations --- */
+  @keyframes ppFadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+  @keyframes ppPop{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+  @keyframes ppSlide{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+  .pane.on{animation:ppFadeUp .3s cubic-bezier(.22,.7,.3,1) both}
+  .pane .row{transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+  .pane .row:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(0,0,0,.35);border-color:#332741}
+  .pane .cards > div{animation:ppPop .32s cubic-bezier(.22,.7,.3,1) both;transition:transform .18s ease,box-shadow .18s ease}
+  .pane .cards > div:nth-child(2){animation-delay:.04s}
+  .pane .cards > div:nth-child(3){animation-delay:.08s}
+  .pane .cards > div:nth-child(4){animation-delay:.12s}
+  .pane .cards > div:hover{transform:translateY(-3px);box-shadow:0 12px 26px rgba(0,0,0,.4)}
+  .side .tab{transition:background .18s ease,color .18s ease,padding-left .18s ease,box-shadow .18s ease}
+  .side .tab:hover{padding-left:16px}
+  .side .tab.on{animation:ppSlide .24s ease both}
+  button{transition:transform .12s ease,filter .18s ease,box-shadow .18s ease}
+  button:hover{filter:brightness(1.08)}
+  button:active{transform:scale(.97)}
+  .nrow{animation:ppFadeUp .28s ease both;transition:transform .18s ease,box-shadow .18s ease}
+  .nrow:hover{transform:translateY(-2px);box-shadow:0 10px 22px rgba(0,0,0,.35)}
+  .urow{transition:background .16s ease,transform .16s ease}
+  .urow:active{transform:scale(.995)}
+  @media(prefers-reduced-motion:reduce){
+    .pane.on,.pane .cards > div,.side .tab.on,.nrow{animation:none}
+    .pane .row,.pane .cards > div,.nrow,.side .tab,button{transition:none}
+  }
   @media(max-width:820px){
     .shell{flex-direction:column;gap:12px}
     .side{width:100%;position:static;flex-direction:row;overflow-x:auto;max-height:none;gap:6px;padding:8px}
