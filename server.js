@@ -2698,12 +2698,15 @@ function renderNotifUsers() {
   }).slice(0, 200);
   document.getElementById('nusers').innerHTML = list.length ? list.map(function (u) {
     var on = !!notifSel[u.id];
-    return '<label class="urow' + (on ? ' on' : '') + '">' +
-      '<span class="utext">' +
-        '<span class="uname">' + esc(u.name) + '</span>' +
-        '<span class="umeta">' + esc(u.phone || 'no number') + (u.username ? ' \u00b7 @' + esc(u.username) : '') + '</span>' +
+    var nm = (u.name && String(u.name).trim()) ? String(u.name).trim() : (u.phone || 'User');
+    var meta = (u.phone || 'no number') + (u.username ? ' \u00b7 @' + u.username : '');
+    return '<label class="urow" style="display:flex;align-items:center;justify-content:space-between;gap:12px;' +
+        'padding:12px;border-bottom:1px solid #221a29;cursor:pointer;' + (on ? 'background:rgba(255,45,120,.14);' : '') + '">' +
+      '<span style="display:block;flex:1;min-width:0;text-align:left">' +
+        '<span style="display:block;font-size:15px;font-weight:800;line-height:1.25;color:#ffffff">' + esc(nm) + '</span>' +
+        '<span style="display:block;font-size:12.5px;line-height:1.3;margin-top:3px;color:#b9aec4">' + esc(meta) + '</span>' +
       '</span>' +
-      '<input class="ucb" type="checkbox" data-uid="' + u.id + '"' + (on ? ' checked' : '') + '>' +
+      '<input type="checkbox" data-uid="' + u.id + '"' + (on ? ' checked' : '') + ' style="width:24px;height:24px;flex:none;accent-color:#ff2d78">' +
     '</label>';
   }).join('') : '<div class="empty">Koi user nahi mila.</div>';
   var n = Object.keys(notifSel).filter(function (k) { return notifSel[k]; }).length;
