@@ -1362,7 +1362,10 @@ app.post("/api/admin/promote", function (req, res) {
   const s = db.series.find(function (x) { return x.id === b.seriesId; });
   if (!s) return res.status(404).json({ error: "Series nahi mili" });
   applyPromotion(s, b.days, "admin");
-  res.json({ ok: true, series: seriesView(s, null) });
+  if (!b.days || Number(b.days) === 0) {
+    if (s.promoBanner) { delete s.promoBanner; store.save(); }
+  }
+  res.json({ ok: true, series: seriesView(s, null), bannerCleared: !s.promoBanner });
 });
 
 app.post("/api/admin/notify", function (req, res) {
