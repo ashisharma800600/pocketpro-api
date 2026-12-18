@@ -567,7 +567,7 @@ function seriesView(s, u) {
     creatorId: s.userId, mine: !!(u && s.userId === u.id),
     status: s.status || "approved",
     coverUrl: s.hasCover ? ("/cover/" + s.id) : "",
-    bannerUrl: s.hasBanner ? ("/banner/" + s.id) : "",
+    bannerUrl: s.hasBanner ? ("/banner/" + s.id) : (s.promoBanner || ""),
     promoted: !!(s.promoted && (!s.promotedUntil || s.promotedUntil > Date.now())),
     placement: s.placement || "both",
     inSlider: (s.placement || "both") === "slider" || (s.placement || "both") === "both",
@@ -1585,7 +1585,7 @@ app.get("/api/admin/queue", function (req, res) {
         id: s.id, title: s.title, genre: s.genre, desc: s.desc,
         creator: u ? u.name : (s.creatorName || "?"),
         coverUrl: s.hasCover ? ("/cover/" + s.id) : "",
-    bannerUrl: s.hasBanner ? ("/banner/" + s.id) : "",
+    bannerUrl: s.hasBanner ? ("/banner/" + s.id) : (s.promoBanner || ""),
         episodes: db.episodes.filter(function (e) { return e.seriesId === s.id; }).length,
         createdAt: s.createdAt
       };
@@ -1630,6 +1630,18 @@ app.delete("/api/admin/series/:id", function (req, res) {
   db.episodes = db.episodes.filter(function (e) { return e.seriesId !== s.id; });
   store.save();
   res.json({ ok: true, deleted: s.title });
+});
+
+app.post("/api/admin/series/:id/promo-banner", function (req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
+  const s = db.series.find(function (x) { return x.id === req.params.id; });
+  if (!s) return res.status(404).json({ error: "Series nahi mili" });
+  const img = String((req.body || {}).img || "").trim();
+  if (img && !/^data:image\/(jpeg|jpg|png);base64,/.test(img)) return res.status(400).json({ error: "Sirf JPG/PNG banner" });
+  if (img.length > 1100000) return res.status(413).json({ error: "Banner bahut bada hai (max ~800KB)" });
+  if (img) s.promoBanner = img; else delete s.promoBanner;
+  store.save();
+  res.json({ ok: true, hasCustomBanner: !!img });
 });
 
 app.post("/api/admin/series/:id/notify", function (req, res) {
@@ -2262,7 +2274,10 @@ async function loadSeries() {
         (s.inSlider ? '<span class="st sl">SLIDER</span>' : '') + '</div>' +
       '<div class="mut">' + esc(s.creator) + ' \u00b7 ' + esc(s.genre) + ' \u00b7 ' + s.episodes + ' eps \u00b7 ' + s.plays + ' plays' +
       (until ? ' \u00b7 ' + until + ' tak' : '') + '</div></div></div>' +
-      '<div><button class="ok" data-act="promo" data-id="' + s.id + '" data-days="7">Promote 7 din</button>' +
+      '<div><button class="ok ghost" data-pbanner="' + s.id + '">Banner</button>' +
+      '<input type="file" accept="image/jpeg,image/png" data-pfile="' + s.id + '" style="display:none">' +
+      (s.promoBanner ? '<button class="no ghost" data-pdel="' + s.id + '">Banner hatayein</button>' : '') +
+      '<button class="ok" data-act="promo" data-id="' + s.id + '" data-days="7">Promote 7 din</button>' +
       '<button class="ok" data-act="promo" data-id="' + s.id + '" data-days="15">15 din</button>' +
       '<button class="ok" data-act="promo" data-id="' + s.id + '" data-days="30">30 din</button>' +
       (s.promoted ? '<button class="no" data-act="promo" data-id="' + s.id + '" data-days="0">Band</button>' : '') +
@@ -2408,6 +2423,44 @@ document.getElementById('users').addEventListener('click', function (e) {
   var id = row.getAttribute('data-uid');
   var u = allUsers.filter(function (x) { return x.id === id; })[0];
   if (u) userModal(u);
+});
+
+document.addEventListener('click', function (e) {
+  var pick = e.target.closest ? e.target.closest('[data-pbanner]') : null;
+  if (pick) {
+    var id = pick.getAttribute('data-pbanner');
+    var inp = document.querySelector('[data-pfile="' + id + '"]');
+    if (inp) inp.click();
+    return;
+  }
+  var del = e.target.closest ? e.target.closest('[data-pdel]') : null;
+  if (del) {
+    var sid = del.getAttribute('data-pdel');
+    if (!confirm('Custom banner hatayein?')) return;
+    fetch('/api/admin/series/' + sid + '/promo-banner?key=' + encodeURIComponent(key), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ img: '' })
+    }).then(function () { loadSeries(); });
+  }
+});
+
+document.addEventListener('change', function (e) {
+  var inp = e.target;
+  if (!inp || !inp.getAttribute || !inp.getAttribute('data-pfile')) return;
+  var sid = inp.getAttribute('data-pfile');
+  var f = inp.files && inp.files[0];
+  if (!f) return;
+  if (f.size > 800 * 1024) { alert('Banner 800KB se chhota rakhein'); inp.value = ''; return; }
+  var fr = new FileReader();
+  fr.onload = function () {
+    fetch('/api/admin/series/' + sid + '/promo-banner?key=' + encodeURIComponent(key), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ img: String(fr.result || '') })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.error) { alert(d.error); return; }
+      alert('Custom banner lag gaya');
+      loadSeries();
+    });
+  };
+  fr.readAsDataURL(f);
 });
 
 document.getElementById('uexport').addEventListener('click', function () {
