@@ -1372,12 +1372,28 @@ app.post("/api/admin/notify", function (req, res) {
   if (!title) return res.status(400).json({ error: "Title likhiye" });
   const img = String(b.img || "").trim();
   if (img && img.length > 900000) return res.status(413).json({ error: "Banner bahut bada hai (max ~600KB)" });
-  const n = { id: store.id("n"), title: title, body: body, at: Date.now() };
-  if (img) n.img = img;
-  db.notifications.push(n);
-  if (db.notifications.length > 200) db.notifications = db.notifications.slice(-150);
+  const targets = Array.isArray(b.targets) ? b.targets.filter(function (x) { return typeof x === "string"; }).slice(0, 5000) : [];
+  const now = Date.now();
+  if (!targets.length) {
+    const n = { id: store.id("n"), title: title, body: body, at: now };
+    if (img) n.img = img;
+    db.notifications.push(n);
+    if (db.notifications.length > 200) db.notifications = db.notifications.slice(-150);
+    store.save();
+    return res.json({ ok: true, notification: n, users: db.users.length, sentTo: db.users.length });
+  }
+  const valid = targets.filter(function (id) { return db.users.some(function (u) { return u.id === id; }); });
+  if (!valid.length) return res.status(400).json({ error: "Koi valid user nahi chuna" });
+  const batch = store.id("b");
+  const made = valid.map(function (uid) {
+    const n = { id: store.id("n"), title: title, body: body, at: now, to: uid, batch: batch };
+    if (img) n.img = img;
+    return n;
+  });
+  db.notifications = db.notifications.concat(made);
+  if (db.notifications.length > 400) db.notifications = db.notifications.slice(-300);
   store.save();
-  res.json({ ok: true, notification: n, users: db.users.length });
+  res.json({ ok: true, count: made.length, sentTo: made.length, batch: batch });
 });
 
 app.delete("/api/admin/notify/:id", function (req, res) {
@@ -1965,6 +1981,14 @@ const ADMIN_HTML = `<!doctype html>
   .no.del{padding:6px 12px;border-radius:10px;flex:none}
   .pane h2{letter-spacing:.2px}
   .tab{border-radius:10px}
+  .nseg{display:flex;gap:8px;background:#0f0c14;border:1px solid #2a2130;border-radius:12px;padding:4px}
+  .seg{flex:1;background:transparent;border:0;color:#9a90a6;padding:9px 10px;border-radius:9px;font-weight:700;font-size:13px}
+  .seg.on{background:#ff2d78;color:#fff}
+  .nusers{max-height:240px;overflow:auto;border:1px solid #2a2130;border-radius:12px;padding:6px;margin-top:8px;background:#0f0c14}
+  .urow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;cursor:pointer}
+  .urow.on{background:rgba(255,45,120,.12)}
+  .uname{font-size:13px;font-weight:700;flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .umeta{font-size:11.5px;color:#9a90a6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 body{font-family:system-ui,-apple-system,sans-serif;background:#08070b;color:#f7f3f9;margin:0;padding:16px 14px 40px}
 h1{font-size:19px;margin:0 0 2px}h2{font-size:15px;margin:18px 0 8px}
@@ -2056,6 +2080,15 @@ input#q,#pane-notify input,#pane-notify textarea,#pane-upload input{width:100%;b
   <div class="card">
     <input id="ntitle" placeholder="Title (jaise: Naya episode aa gaya)">
     <textarea id="nbody" rows="3" placeholder="Message (jaise: Raat ki Aakhri Train ka naya episode live hai)"></textarea>
+    <div class="nseg">
+      <button class="seg on" id="segAll" data-seg="all">Sabhi users</button>
+      <button class="seg" id="segPick" data-seg="pick">Chune hue users</button>
+    </div>
+    <div id="npick" style="display:none">
+      <input id="nsearch" placeholder="Naam, number ya username se search karein">
+      <div id="nusers" class="nusers"></div>
+      <div class="mut small" id="nselinfo">0 chune hue</div>
+    </div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       <label class="ok ghost" for="nimg" style="cursor:pointer;margin:0">+ Banner image (optional)</label>
       <input type="file" id="nimg" accept="image/jpeg,image/png" style="display:none">
@@ -2639,6 +2672,58 @@ async function loadNotifs() {
 }
 
 var notifImg = "";
+var notifMode = "all";
+var notifSel = {};
+var notifUsers = [];
+
+async function loadNotifUsers() {
+  var r = await fetch('/api/admin/users?key=' + encodeURIComponent(key));
+  var d = await r.json().catch(function () { return {}; });
+  notifUsers = (d.users || []).map(function (u) {
+    return { id: u.id, name: u.name || "(no name)", phone: u.phone || "", username: u.username || "" };
+  });
+  renderNotifUsers();
+}
+
+function renderNotifUsers() {
+  var q = (document.getElementById('nsearch').value || '').toLowerCase().trim();
+  var list = notifUsers.filter(function (u) {
+    if (!q) return true;
+    return (u.name || '').toLowerCase().indexOf(q) > -1 ||
+      (u.phone || '').indexOf(q) > -1 ||
+      (u.username || '').toLowerCase().indexOf(q) > -1;
+  }).slice(0, 200);
+  document.getElementById('nusers').innerHTML = list.length ? list.map(function (u) {
+    var on = !!notifSel[u.id];
+    return '<label class="urow' + (on ? ' on' : '') + '">' +
+      '<input type="checkbox" data-uid="' + u.id + '"' + (on ? ' checked' : '') + '>' +
+      '<span class="uname">' + esc(u.name) + '</span>' +
+      '<span class="umeta">' + esc(u.phone || '') + (u.username ? ' \u00b7 @' + esc(u.username) : '') + '</span>' +
+    '</label>';
+  }).join('') : '<div class="empty">Koi user nahi mila.</div>';
+  var n = Object.keys(notifSel).filter(function (k) { return notifSel[k]; }).length;
+  document.getElementById('nselinfo').textContent = n + ' chune hue';
+}
+
+document.getElementById('nsearch').addEventListener('input', renderNotifUsers);
+
+document.getElementById('nusers').addEventListener('change', function (e) {
+  var cb = e.target;
+  if (!cb || !cb.getAttribute) return;
+  var id = cb.getAttribute('data-uid');
+  if (!id) return;
+  notifSel[id] = cb.checked;
+  renderNotifUsers();
+});
+
+document.querySelectorAll('.seg').forEach(function (b) {
+  b.addEventListener('click', function () {
+    notifMode = b.getAttribute('data-seg');
+    document.querySelectorAll('.seg').forEach(function (x) { x.classList.toggle('on', x === b); });
+    document.getElementById('npick').style.display = notifMode === 'pick' ? '' : 'none';
+    if (notifMode === 'pick' && !notifUsers.length) loadNotifUsers();
+  });
+});
 
 document.getElementById('nimg').addEventListener('change', function (e) {
   var f = e.target.files && e.target.files[0];
@@ -2674,12 +2759,15 @@ document.getElementById('nsend').addEventListener('click', async function () {
   var title = document.getElementById('ntitle').value.trim();
   var body = document.getElementById('nbody').value.trim();
   if (!title) { alert('Title likhiye'); return; }
+  var targets = notifMode === 'pick' ? Object.keys(notifSel).filter(function (k) { return notifSel[k]; }) : [];
+  if (notifMode === 'pick' && !targets.length) { alert('Kam se kam ek user chunein'); return; }
   var r = await fetch('/api/admin/notify?key=' + encodeURIComponent(key), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: title, body: body, img: notifImg })
+    body: JSON.stringify({ title: title, body: body, img: notifImg, targets: targets })
   });
   var d = await r.json();
   if (!r.ok) { alert(d.error || 'Error'); return; }
+  if (notifMode === 'pick') { notifSel = {}; renderNotifUsers(); }
   document.getElementById('ntitle').value = '';
   document.getElementById('nbody').value = '';
   notifImg = '';
