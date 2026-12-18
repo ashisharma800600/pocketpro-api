@@ -2119,6 +2119,7 @@ input#q,#pane-notify input,#pane-notify textarea,#pane-upload input{width:100%;b
 
 <div class="pane" id="pane-users">
   <h2>Users <span class="mut" id="ucount"></span></h2>
+  <button class="ok" id="uexport" style="margin-bottom:10px">Excel sheet me export karein (CSV)</button>
   <input id="q" placeholder="Naam ya mobile se search karo">
   <div id="users"></div>
 </div>
@@ -2357,7 +2358,7 @@ function renderUsers() {
   document.getElementById('ucount').textContent = '(' + allUsers.length + ' total)';
   document.getElementById('users').innerHTML = list.length ? list.map(function (u) {
     var when = u.joinedAt ? new Date(u.joinedAt).toLocaleDateString('en-IN') : '-';
-    return '<div class="row"><div class="top"><div>' +
+    return '<div class="row" data-uid="' + u.id + '" style="cursor:pointer"><div class="top"><div>' +
       '<div class="nm">' + esc(u.name || 'User') + (u.isCreator ? '<span class="st paid">creator</span>' : '') + '</div>' +
       '<div class="mut">' + (u.phone ? '+91 ' + esc(u.phone) : 'mobile nahi diya') + ' \u00b7 joined ' + when + '</div></div>' +
       '<div class="acc" style="font-weight:800">' + u.coins + ' coins</div></div>' +
@@ -2365,6 +2366,54 @@ function renderUsers() {
       '<span>Series <b>' + u.series + '</b></span></div></div>';
   }).join('') : '<div class="empty">Koi user nahi mila.</div>';
 }
+function userModal(u) {
+  var old = document.getElementById('umodal');
+  if (old) old.remove();
+  var wa = u.phone ? ('https://wa.me/91' + u.phone + '?text=' + encodeURIComponent('Namaste ' + (u.name || '') + ', PocketPro se...')) : '';
+  var m = document.createElement('div');
+  m.id = 'umodal';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:flex-end;z-index:99';
+  m.innerHTML = '<div style="width:100%;max-width:520px;margin:0 auto;background:#141018;border:1px solid #2a2130;border-radius:18px 18px 0 0;padding:16px">' +
+    '<div style="font-size:16px;font-weight:800;color:#fff">' + esc(u.name || 'User') + '</div>' +
+    '<div style="font-size:12.5px;color:#b9aec4;margin:4px 0 14px">' + (u.phone ? '+91 ' + esc(u.phone) : 'mobile nahi hai') + '</div>' +
+    (u.phone ? '<button class="ok" id="uwa" style="width:100%;margin-bottom:8px">WhatsApp message bhejein</button>' : '') +
+    '<button class="ok" id="unotif" style="width:100%;margin-bottom:8px;background:#2a2130">Is user ko notification bhejein</button>' +
+    (u.phone ? '<button class="ok" id="ucopy" style="width:100%;margin-bottom:8px;background:#2a2130">Number copy karein</button>' : '') +
+    '<button class="no" id="uclose" style="width:100%">Band karein</button>' +
+  '</div>';
+  document.body.appendChild(m);
+  m.addEventListener('click', function (e) { if (e.target === m) m.remove(); });
+  document.getElementById('uclose').onclick = function () { m.remove(); };
+  var waBtn = document.getElementById('uwa');
+  if (waBtn) waBtn.onclick = function () { window.open(wa, '_blank'); m.remove(); };
+  var cp = document.getElementById('ucopy');
+  if (cp) cp.onclick = function () {
+    try { navigator.clipboard.writeText(u.phone); cp.textContent = 'Copy ho gaya'; } catch (e) { alert(u.phone); }
+  };
+  document.getElementById('unotif').onclick = function () {
+    m.remove();
+    var tab = [...document.querySelectorAll('.tab')].find(function (x) { return x.textContent.indexOf('Notify') > -1; });
+    if (tab) tab.click();
+    setTimeout(function () {
+      document.getElementById('segPick').click();
+      notifSel = {}; notifSel[u.id] = true;
+      loadNotifUsers();
+    }, 300);
+  };
+}
+
+document.getElementById('users').addEventListener('click', function (e) {
+  var row = e.target.closest ? e.target.closest('[data-uid]') : null;
+  if (!row) return;
+  var id = row.getAttribute('data-uid');
+  var u = allUsers.filter(function (x) { return x.id === id; })[0];
+  if (u) userModal(u);
+});
+
+document.getElementById('uexport').addEventListener('click', function () {
+  window.open('/api/admin/users.csv?key=' + encodeURIComponent(key), '_blank');
+});
+
 async function loadUsers() {
   var r = await fetch('/api/admin/users?key=' + encodeURIComponent(key));
   var d = await r.json();
@@ -2884,6 +2933,25 @@ function adminOverview() {
     creators: creators
   };
 }
+
+app.get("/api/admin/users.csv", function (req, res) {
+  if (!isAdmin(req)) return res.status(401).send("Admin access nahi hai");
+  const rows = db.users.map(function (u) {
+    const series = db.series.filter(function (x) { return x.userId === u.id; }).length;
+    const unlocks = db.unlocks.filter(function (x) { return x.userId === u.id; }).length;
+    return [
+      u.name || "", u.phone || "", u.username || "", u.email || "",
+      u.coins || 0, unlocks, series,
+      u.createdAt ? new Date(u.createdAt).toISOString().slice(0, 19).replace("T", " ") : ""
+    ];
+  });
+  const head = ["Name", "Mobile", "Username", "Email", "Coins", "Unlocks", "Series", "Joined"];
+  const esc = function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; };
+  const csv = "\ufeff" + [head.map(esc).join(",")].concat(rows.map(function (r) { return r.map(esc).join(","); })).join("\r\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", "attachment; filename=pocketpro-users-" + new Date().toISOString().slice(0, 10) + ".csv");
+  res.send(csv);
+});
 
 app.get("/api/admin/users", function (req, res) {
   if (!ADMIN_KEY) return res.status(503).json({ error: "ADMIN_KEY set nahi hai" });
