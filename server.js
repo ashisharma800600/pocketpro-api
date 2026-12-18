@@ -1985,10 +1985,13 @@ const ADMIN_HTML = `<!doctype html>
   .seg{flex:1;background:transparent;border:0;color:#9a90a6;padding:9px 10px;border-radius:9px;font-weight:700;font-size:13px}
   .seg.on{background:#ff2d78;color:#fff}
   .nusers{max-height:240px;overflow:auto;border:1px solid #2a2130;border-radius:12px;padding:6px;margin-top:8px;background:#0f0c14}
-  .urow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;cursor:pointer}
+  .urow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 12px;border-radius:10px;cursor:pointer;border-bottom:1px solid #221a29}
+  .urow:last-child{border-bottom:0}
   .urow.on{background:rgba(255,45,120,.12)}
-  .uname{font-size:13px;font-weight:700;flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .umeta{font-size:11.5px;color:#9a90a6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .utext{display:flex;flex-direction:column;min-width:0;gap:2px}
+  .uname{font-size:14px;font-weight:800;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .umeta{font-size:12px;color:#9a90a6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ucb{width:22px;height:22px;flex:none;accent-color:#ff2d78}
 
 body{font-family:system-ui,-apple-system,sans-serif;background:#08070b;color:#f7f3f9;margin:0;padding:16px 14px 40px}
 h1{font-size:19px;margin:0 0 2px}h2{font-size:15px;margin:18px 0 8px}
@@ -2696,9 +2699,11 @@ function renderNotifUsers() {
   document.getElementById('nusers').innerHTML = list.length ? list.map(function (u) {
     var on = !!notifSel[u.id];
     return '<label class="urow' + (on ? ' on' : '') + '">' +
-      '<input type="checkbox" data-uid="' + u.id + '"' + (on ? ' checked' : '') + '>' +
-      '<span class="uname">' + esc(u.name) + '</span>' +
-      '<span class="umeta">' + esc(u.phone || '') + (u.username ? ' \u00b7 @' + esc(u.username) : '') + '</span>' +
+      '<span class="utext">' +
+        '<span class="uname">' + esc(u.name) + '</span>' +
+        '<span class="umeta">' + esc(u.phone || 'no number') + (u.username ? ' \u00b7 @' + esc(u.username) : '') + '</span>' +
+      '</span>' +
+      '<input class="ucb" type="checkbox" data-uid="' + u.id + '"' + (on ? ' checked' : '') + '>' +
     '</label>';
   }).join('') : '<div class="empty">Koi user nahi mila.</div>';
   var n = Object.keys(notifSel).filter(function (k) { return notifSel[k]; }).length;
