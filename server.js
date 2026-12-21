@@ -591,7 +591,7 @@ function seriesView(s, u) {
     status: s.status || "approved",
     coverUrl: s.hasCover ? ("/cover/" + s.id) : "",
     bannerUrl: s.hasBanner ? ("/banner/" + s.id) : "",
-    sliderBanner: s.promoBanner || "",
+    sliderBanner: s.hasPromoBanner ? ("/promobanner/" + s.id) : "",
     likes: db.likes.filter(function (l) { return l.type === "series" && l.id === s.id; }).length,
     liked: !!(u && db.likes.some(function (l) { return l.userId === u.id && l.type === "series" && l.id === s.id; })),
     promoted: !!(s.promoted && (!s.promotedUntil || s.promotedUntil > Date.now())),
@@ -1314,18 +1314,19 @@ app.get("/media/:id", async function (req, res) {
   if (storage.mode === "s3") {
     try {
       const obj = await storage.getStream(ep.key, req.headers.range);
-      const chunks = [];
-      await new Promise(function (resolve, reject) {
-        obj.Body.on("data", function (c) { chunks.push(c); });
-        obj.Body.on("end", resolve);
-        obj.Body.on("error", reject);
-      });
-      const buf = Buffer.concat(chunks);
       res.set("Content-Type", obj.ContentType || ep.mime || "audio/mpeg");
       res.set("Accept-Ranges", "bytes");
       if (obj.ContentRange) { res.status(206); res.set("Content-Range", obj.ContentRange); }
-      res.set("Content-Length", String(buf.length));
-      return res.send(buf);
+      if (obj.ContentLength) res.set("Content-Length", String(obj.ContentLength));
+      const body = obj.Body;
+      if (!body) return res.status(502).send("Storage stream error");
+      body.on("error", function () { try { res.end(); } catch (e) {} });
+      if (typeof body.pipe === "function") return body.pipe(res);
+      if (typeof body.transformToWebStream === "function") {
+        const { Readable } = require("stream");
+        return Readable.fromWeb(body.transformToWebStream()).pipe(res);
+      }
+      return res.status(502).send("Storage stream error");
     } catch (e) {
       return res.status(502).json({ error: "Storage error: " + (e && e.message ? e.message : String(e)) });
     }
@@ -1389,19 +1390,29 @@ app.post("/api/admin/promote", function (req, res) {
   if (!s) return res.status(404).json({ error: "Series nahi mili" });
   applyPromotion(s, b.days, "admin");
   if (!b.days || Number(b.days) === 0) {
-    if (s.promoBanner) { delete s.promoBanner; store.save(); }
+    if (s.promoBanner || s.hasPromoBanner) { delete s.promoBanner; s.hasPromoBanner = false; store.save(); }
   }
   res.json({ ok: true, series: seriesView(s, null), bannerCleared: !s.promoBanner });
 });
 
-app.post("/api/admin/notify", function (req, res) {
+app.post("/api/admin/notify", async function (req, res) {
   if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
   const b = req.body || {};
   const title = String(b.title || "").trim().slice(0, 80);
   const body = String(b.body || "").trim().slice(0, 300);
   if (!title) return res.status(400).json({ error: "Title likhiye" });
-  const img = String(b.img || "").trim();
+  let img = String(b.img || "").trim();
   if (img && img.length > 900000) return res.status(413).json({ error: "Banner bahut bada hai (max ~600KB)" });
+  if (img && img.indexOf("data:image/") === 0) {
+    try {
+      const b64 = img.split(",")[1] || "";
+      const buf = Buffer.from(b64, "base64");
+      const mime = img.slice(5, img.indexOf(";"));
+      const key = "notifimg/" + store.id("ni");
+      await storage.putBuffer(key, buf, mime);
+      img = "/notifimg/" + key.split("/")[1];
+    } catch (e) { img = ""; }
+  }
   const targets = Array.isArray(b.targets) ? b.targets.filter(function (x) { return typeof x === "string"; }).slice(0, 5000) : [];
   const now = Date.now();
   if (!targets.length) {
@@ -1703,7 +1714,7 @@ app.get("/api/admin/queue", function (req, res) {
         creator: u ? u.name : (s.creatorName || "?"),
         coverUrl: s.hasCover ? ("/cover/" + s.id) : "",
     bannerUrl: s.hasBanner ? ("/banner/" + s.id) : "",
-    sliderBanner: s.promoBanner || "",
+    sliderBanner: s.hasPromoBanner ? ("/promobanner/" + s.id) : "",
         episodes: db.episodes.filter(function (e) { return e.seriesId === s.id; }).length,
         createdAt: s.createdAt
       };
@@ -1750,16 +1761,57 @@ app.delete("/api/admin/series/:id", function (req, res) {
   res.json({ ok: true, deleted: s.title });
 });
 
-app.post("/api/admin/series/:id/promo-banner", function (req, res) {
+app.get("/notifimg/:id", async function (req, res) {
+  const key = "notifimg/" + String(req.params.id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (storage.mode === "s3") {
+    try { return res.redirect(302, await storage.presignGet(key)); }
+    catch (e) { return res.status(404).send("Nahi mila"); }
+  }
+  const file = path.join(storage.MEDIA_DIR, key);
+  if (!fs.existsSync(file)) return res.status(404).send("Nahi mila");
+  return fs.createReadStream(file).pipe(res);
+});
+
+app.get("/promobanner/:id", async function (req, res) {
+  const s = db.series.find(function (x) { return x.id === req.params.id; });
+  if (!s || !s.hasPromoBanner) return res.status(404).send("No banner");
+  const key = "promobanners/" + s.id;
+  if (storage.mode === "s3") {
+    try { return res.redirect(302, await storage.presignGet(key)); }
+    catch (e) { return res.status(502).send("Storage error"); }
+  }
+  const file = path.join(storage.MEDIA_DIR, key);
+  if (!fs.existsSync(file)) return res.status(404).send("Nahi mila");
+  res.set("Content-Type", s.promoBannerMime || "image/jpeg");
+  return fs.createReadStream(file).pipe(res);
+});
+
+app.post("/api/admin/series/:id/promo-banner", async function (req, res) {
   if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
   const s = db.series.find(function (x) { return x.id === req.params.id; });
   if (!s) return res.status(404).json({ error: "Series nahi mili" });
   const img = String((req.body || {}).img || "").trim();
   if (img && !/^data:image\/(jpeg|jpg|png);base64,/.test(img)) return res.status(400).json({ error: "Sirf JPG/PNG banner" });
   if (img.length > 1100000) return res.status(413).json({ error: "Banner bahut bada hai (max ~800KB)" });
-  if (img) s.promoBanner = img; else delete s.promoBanner;
+  if (img) {
+    try {
+      const b64 = img.split(",")[1] || "";
+      const buf = Buffer.from(b64, "base64");
+      if (buf.length > 900 * 1024) return res.status(413).json({ error: "Banner 800KB se chhota rakhein" });
+      const mime = img.slice(5, img.indexOf(";"));
+      await storage.putBuffer("promobanners/" + s.id, buf, mime);
+      s.hasPromoBanner = true;
+      s.promoBannerMime = mime;
+      delete s.promoBanner;
+    } catch (e) {
+      return res.status(500).json({ error: "Banner save nahi hua: " + e.message });
+    }
+  } else {
+    delete s.promoBanner;
+    s.hasPromoBanner = false;
+  }
   store.save();
-  res.json({ ok: true, hasCustomBanner: !!img });
+  res.json({ ok: true, hasCustomBanner: !!s.hasPromoBanner });
 });
 
 app.post("/api/admin/series/:id/notify", function (req, res) {
