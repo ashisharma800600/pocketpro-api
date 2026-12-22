@@ -336,7 +336,7 @@ const PACKS = [
 
 /* --- promotion plans (paid) --- */
 const CATS = [
-  { id: "ent", name: "Entertainment", subs: ["Stories", "Love", "Horror", "Shayari", "Comedy"] },
+  { id: "ent", name: "Entertainment", subs: ["Romance", "Drama", "Fantasy", "Horror", "Thriller", "Action", "Billionaire", "Revenge", "Werewolf", "Mystery", "Stories", "Love", "Shayari", "Comedy"] },
   { id: "gyan", name: "Gyan", subs: ["Motivation", "Podcast", "Education", "Business", "News"] },
   { id: "bhakti", name: "Bhakti", subs: ["Bhajan", "Katha", "Mantra", "Spiritual"] }
 ];
