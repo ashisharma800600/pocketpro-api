@@ -1591,6 +1591,42 @@ app.post("/api/episodes/:id/listen", requireUser, function (req, res) {
   res.json({ ok: true, total: ep.listenSec });
 });
 
+async function backfillStorage(force) {
+  if (storage.mode !== "s3") return 0;
+  if (!force && db.storageBackfillAt && Date.now() - db.storageBackfillAt < 6 * 3600 * 1000) return 0;
+  let n = 0;
+  for (const ep of db.episodes) {
+    if (ep.bytes && ep.bytes > 0) continue;
+    if (!ep.key) continue;
+    try {
+      const h = await storage.headObject(ep.key);
+      if (h && h.ContentLength) { ep.bytes = h.ContentLength; n++; }
+    } catch (e) {}
+  }
+  for (const sr of db.series) {
+    if (sr.hasBanner && !sr.bannerBytes) {
+      try { const h = await storage.headObject("banners/" + sr.id); if (h && h.ContentLength) { sr.bannerBytes = h.ContentLength; n++; } } catch (e) {}
+    }
+    if (sr.hasPromoBanner && !sr.promoBannerBytes) {
+      try { const h = await storage.headObject("promobanners/" + sr.id); if (h && h.ContentLength) { sr.promoBannerBytes = h.ContentLength; n++; } } catch (e) {}
+    }
+  }
+  db.storageBackfillAt = Date.now();
+  if (n > 0) store.save();
+  console.log("[storage] size backfill:", n, "items");
+  return n;
+}
+
+app.post("/api/admin/storage/backfill", async function (req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
+  try {
+    const n = await backfillStorage(true);
+    res.json({ ok: true, updated: n });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.get("/api/admin/storage", function (req, res) {
   if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
   const audioBytes = db.episodes.reduce(function (a, e) { return a + (e.bytes || 0); }, 0);
@@ -3561,6 +3597,7 @@ app.get("/api/health", function (req, res) {
 
 store.init().then(function () {
   seed.ensure(db, store);
+  try { backfillStorage(false).catch(function () {}); } catch (e0) {}
   app.listen(PORT, function () {
     console.log("PocketPro API on http://localhost:" + PORT + "  (storage: " + storage.mode + ", db: " + (store.pg ? "postgres" : "file") + ")");
   });
