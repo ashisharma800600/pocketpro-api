@@ -1085,6 +1085,7 @@ app.post("/api/episodes", requireUser, async function (req, res) {
       price: b.free ? 0 : Math.max(1, Math.min(500, Number(b.price) || 20)),
       dur: Math.max(0, Math.round(Number(b.dur) || 0)),
       key: key, mime: String(b.mime || "audio/mpeg"),
+      bytes: Math.max(0, Math.round(Number(b.size) || 0)),
       demo: false, status: "draft", plays: 0, createdAt: Date.now()
     };
     db.episodes.push(ep);
@@ -1242,7 +1243,7 @@ app.put("/api/series/:id/banner", requireUser, express.raw({ type: function () {
     }
     try {
       await storage.putBuffer("banners/" + s.id, buf, mime);
-      s.hasBanner = true; s.bannerMime = mime; s.bannerAt = Date.now();
+      s.hasBanner = true; s.bannerMime = mime; s.bannerAt = Date.now(); s.bannerBytes = buf.length;
       store.save();
       res.json({ ok: true, bannerUrl: "/banner/" + s.id });
     } catch (e) {
@@ -1590,6 +1591,25 @@ app.post("/api/episodes/:id/listen", requireUser, function (req, res) {
   res.json({ ok: true, total: ep.listenSec });
 });
 
+app.get("/api/admin/storage", function (req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
+  const audioBytes = db.episodes.reduce(function (a, e) { return a + (e.bytes || 0); }, 0);
+  const bannerBytes = db.series.reduce(function (a, x) { return a + (x.bannerBytes || 0); }, 0);
+  const promoBytes = db.series.reduce(function (a, x) { return a + (x.promoBannerBytes || 0); }, 0);
+  const notifBytes = 0;
+  const total = audioBytes + bannerBytes + promoBytes + notifBytes;
+  const episodesWithSize = db.episodes.filter(function (e) { return (e.bytes || 0) > 0; }).length;
+  res.json({
+    totalBytes: total,
+    audioBytes: audioBytes,
+    bannerBytes: bannerBytes,
+    promoBytes: promoBytes,
+    episodes: db.episodes.length,
+    episodesWithSize: episodesWithSize,
+    avgEpisodeBytes: episodesWithSize ? Math.round(audioBytes / episodesWithSize) : 0
+  });
+});
+
 app.get("/api/admin/active", function (req, res) {
   if (!isAdmin(req)) return res.status(401).json({ error: "Admin access nahi hai" });
   const now = Date.now();
@@ -1893,6 +1913,7 @@ app.post("/api/admin/series/:id/promo-banner", async function (req, res) {
       await storage.putBuffer("promobanners/" + s.id, buf, mime);
       s.hasPromoBanner = true;
       s.promoBannerMime = mime;
+      s.promoBannerBytes = buf.length;
       delete s.promoBanner;
     } catch (e) {
       return res.status(500).json({ error: "Banner save nahi hua: " + e.message });
@@ -2369,6 +2390,9 @@ input#q,#pane-notify input,#pane-notify textarea,#pane-upload input{width:100%;b
   <div class="cards" id="acards"></div>
   <h2>Last 24 ghante ki activity</h2>
   <div id="achart"></div>
+  <h2>Uploaded data</h2>
+  <div class="cards" id="scards"></div>
+  <div class="mut small" id="snote" style="margin-bottom:14px"></div>
   <h2>Backup / Restore</h2>
   <div class="row">
     <div class="mut">Server restart par data ud jata hai — yahan se backup lo, restore karo.</div>
@@ -2588,6 +2612,30 @@ function chartSVG(days) {
   });
   g += '</svg>';
   return g;
+}
+
+function gb(bytes) {
+  var b = Number(bytes) || 0;
+  if (b < 1024 * 1024) return (b / 1024).toFixed(0) + ' KB';
+  if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+  return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
+async function loadStorage() {
+  try {
+    var r = await fetch('/api/admin/storage?key=' + encodeURIComponent(key));
+    var d = await r.json();
+    if (!r.ok) { document.getElementById('scards').innerHTML = '<div class="empty">' + esc(d.error || 'Error') + '</div>'; return; }
+    document.getElementById('scards').innerHTML =
+      card('Total data', gb(d.totalBytes), '#ff2d78') +
+      card('Audio', gb(d.audioBytes), '#4ade80') +
+      card('Banners', gb(d.bannerBytes), '#a78bfa') +
+      card('Promo banners', gb(d.promoBytes), '#fbbf24') +
+      card('Avg episode', gb(d.avgEpisodeBytes));
+    document.getElementById('snote').textContent =
+      d.episodes + ' episodes · ' + d.episodesWithSize + ' ka size record hua' +
+      (d.episodesWithSize < d.episodes ? ' (purane episodes ka size track nahi hua)' : '');
+  } catch (e) {}
 }
 
 async function loadActive() {
@@ -3359,7 +3407,7 @@ document.getElementById('rstFile').addEventListener('change', async function (e)
   loadAll();
 });
 
-function loadAll() { loadOverview(); loadActive(); loadPayouts(); loadUsers(); loadSeries(); loadQueue(); loadEmptySeries(); loadGrowth(); loadNotifs(); }
+function loadAll() { loadOverview(); loadActive(); loadStorage(); loadPayouts(); loadUsers(); loadSeries(); loadQueue(); loadEmptySeries(); loadGrowth(); loadNotifs(); }
 loadAll(); setInterval(loadAll, 30000);
 </script></body></html>`;
 
