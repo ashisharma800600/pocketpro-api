@@ -1141,13 +1141,21 @@ app.post("/api/episodes", requireUser, async function (req, res) {
 
 /* local-mode upload target (streams the raw body to disk) */
 app.put("/api/episodes/:id/file", requireUser, express.raw({ type: function () { return true; }, limit: "200mb" }),
-  function (req, res) {
+  async function (req, res) {
     const ep = db.episodes.find(function (x) { return x.id === req.params.id; });
     if (!ep) return res.status(404).json({ error: "Episode nahi mila" });
     const s = db.series.find(function (x) { return x.id === ep.seriesId; });
-    if (!s || s.userId !== req.user.id) return res.status(403).json({ error: "Yeh aapka episode nahi hai" });
+    if (!s || (s.userId !== req.user.id && !isAdminUser(req.user))) return res.status(403).json({ error: "Yeh aapka episode nahi hai" });
     if (!req.body || !req.body.length) return res.status(400).json({ error: "File khali hai" });
-    storage.putFile(ep.key, req.body);
+    try {
+      if (storage.mode === "s3") {
+        await storage.putBuffer(ep.key, req.body, ep.mime || "audio/mpeg");
+      } else {
+        storage.putFile(ep.key, req.body);
+      }
+    } catch (e) {
+      return res.status(500).json({ error: "Upload fail: " + e.message });
+    }
     ep.hasFile = true;
     store.save();
     res.json({ ok: true, bytes: req.body.length });
@@ -2602,7 +2610,8 @@ input#q,#pane-notify input,#pane-notify textarea,#pane-upload input{width:100%;b
   <div id="uforms" style="display:none">
     <h2>Nayi series</h2>
     <input id="stitle" placeholder="Series ka naam">
-    <input id="sgenre" placeholder="Genre (Thriller / Romance / Drama)">
+    <select id="scat">${CATS.map(function (c) { return '<option value="' + c.id + '">' + c.name + '</option>'; }).join("")}</select>
+    <select id="ssub">${CATS[0].subs.map(function (g) { return '<option value="' + g + '">' + g + '</option>'; }).join("")}</select>
     <input id="sdesc" placeholder="Chhoti description">
     <button class="ok" id="screate">Series banao</button>
     <p class="mut" id="smsg"></p>
@@ -3245,6 +3254,13 @@ document.getElementById('uloginBtn').addEventListener('click', async function ()
   showUpload();
 });
 
+var _adminCats = ${JSON.stringify(CATS)};
+document.getElementById('scat').addEventListener('change', function () {
+  var c = _adminCats.find(function (x) { return x.id === this.value; }, this);
+  var sub = document.getElementById('ssub');
+  sub.innerHTML = (c ? c.subs : []).map(function (g) { return '<option value="' + g + '">' + g + '</option>'; }).join('');
+});
+
 document.getElementById('screate').addEventListener('click', async function () {
   var title = document.getElementById('stitle').value.trim();
   if (!title) { alert('Series ka naam likhiye'); return; }
@@ -3252,14 +3268,14 @@ document.getElementById('screate').addEventListener('click', async function () {
     method: 'POST', headers: ujson(),
     body: JSON.stringify({
       title: title,
-      genre: document.getElementById('sgenre').value.trim() || 'Drama',
+      cat: document.getElementById('scat').value,
+      genre: document.getElementById('ssub').value,
       desc: document.getElementById('sdesc').value.trim()
     })
   });
   var d = await r.json();
   if (!r.ok) { alert(d.error || 'Error'); return; }
   document.getElementById('stitle').value = '';
-  document.getElementById('sgenre').value = '';
   document.getElementById('sdesc').value = '';
   document.getElementById('smsg').textContent = 'Series ban gayi — status: ' + (d.series.status || 'approved');
   loadMySeries();
@@ -3331,12 +3347,11 @@ async function renderSeriesDetail() {
       'Cover (JPG/PNG)<input type="file" accept="image/jpeg,image/png" style="display:none" data-cover="' + s.id + '"></label></div>' +
     '<h2 style="margin:18px 0 8px;font-size:14px">Episodes (' + s.episodes.length + ')</h2>' +
     (eps || '<div class="empty">Abhi koi episode nahi \u2014 neeche se add karo.</div>') +
-    '<h2 style="margin:18px 0 8px;font-size:14px">Naya episode add karo</h2>' +
-    '<input placeholder="Episode title" data-eptitle="' + s.id + '">' +
-    '<input placeholder="Price (0 = free)" data-epprice="' + s.id + '" inputmode="numeric">' +
+    '<h2 style="margin:18px 0 8px;font-size:14px">Bulk episode upload</h2>' +
+    '<p class="mut" style="margin:0 0 8px">Ek saath kai audio files chuno \u2014 EP NO: 1, 2, 3... khud lag jayega (file ke naam se).</p>' +
     '<label class="gh" style="display:block;padding:11px 13px;border-radius:8px;cursor:pointer;margin:0;text-align:center">' +
-      'Audio chuno + upload<input type="file" accept="audio/*" style="display:none" data-epaudio="' + s.id + '"></label>' +
-    '<p class="mut" style="margin-top:8px">Ek episode upload hone ke baad yahi form dobara aayega \u2014 jitne chaaho add karo.</p>' +
+      'Audio files chuno + upload<input type="file" accept="audio/*" multiple style="display:none" data-epbulk="' + s.id + '"></label>' +
+    '<div id="bulklog-' + s.id + '" class="mut" style="margin-top:8px;white-space:pre-line;font-size:12px"></div>' +
   '</div>';
 }
 
@@ -3381,6 +3396,66 @@ document.addEventListener('change', async function (e) {
     var dc = await rc.json();
     if (!rc.ok) { alert(dc.error || 'Cover fail'); return; }
     alert('Cover lag gaya');
+    loadMySeries();
+    return;
+  }
+
+  if (t.dataset.epbulk) {
+    var bsid = t.dataset.epbulk;
+    var files = Array.prototype.slice.call(t.files || []);
+    if (!files.length) return;
+    var log = document.getElementById('bulklog-' + bsid);
+    var setLog = function (msg) { if (log) log.textContent = msg; };
+    var sObj = null;
+    try { sObj = (await (await fetch('/api/bootstrap')).json()).series.find(function (x) { return x.id === bsid; }); } catch (e0) {}
+    var base = (sObj && sObj.episodes ? sObj.episodes.length : 0);
+    setLog('0/' + files.length + ' upload ho raha hai...');
+    var okCount = 0, failCount = 0;
+    for (var bi = 0; bi < files.length; bi++) {
+      var bf2 = files[bi];
+      var nm = (bf2.name || ('Episode ' + (bi + 1))).replace(/\.[a-z0-9]+$/i, '').trim().slice(0, 70);
+      var title = 'EP NO: ' + (base + bi + 1) + ' \u2014 ' + nm;
+      setLog('(' + (bi + 1) + '/' + files.length + ') ' + nm + ' \u2014 upload ho raha hai...');
+      try {
+        var bdur = await probeDur(bf2);
+        var cr = await fetch('/api/episodes', {
+          method: 'POST', headers: ujson(),
+          body: JSON.stringify({ seriesId: bsid, title: title, dur: bdur, mime: bf2.type || 'audio/mpeg', size: bf2.size })
+        });
+        var cd = await cr.json();
+        if (!cr.ok) throw new Error(cd.error || 'create fail');
+        var eid = cd.episode.id;
+        var up2 = cd.upload || {};
+        var done = false;
+        if (up2.mode === 's3' && up2.url) {
+          try {
+            var hd2 = Object.assign({}, up2.headers || {});
+            var ru2 = await fetch(up2.url, { method: up2.method || 'PUT', headers: hd2, body: bf2 });
+            if (ru2.ok) done = true;
+          } catch (e1) { done = false; }
+        }
+        if (!done) {
+          // server ke through upload (R2 direct fail hone par bhi chalega)
+          var srvUp = await fetch('/api/episodes/' + eid + '/file', {
+            method: 'PUT', headers: { 'Content-Type': bf2.type || 'audio/mpeg', 'Authorization': 'Bearer ' + utoken }, body: bf2
+          });
+          if (!srvUp.ok) {
+            var se = await srvUp.json().catch(function () { return {}; });
+            throw new Error(se.error || 'upload fail');
+          }
+        }
+        var pr2 = await fetch('/api/episodes/' + eid + '/publish', { method: 'POST', headers: ujson(), body: '{}' });
+        var pd2 = await pr2.json();
+        if (!pr2.ok) throw new Error(pd2.error || 'publish fail');
+        okCount++;
+      } catch (e2) {
+        failCount++;
+        setLog('(' + (bi + 1) + '/' + files.length + ') ' + nm + ' \u2014 FAIL: ' + (e2.message || ''));
+        await new Promise(function (r) { setTimeout(r, 700); });
+      }
+    }
+    setLog('Ho gaya: ' + okCount + ' live, ' + failCount + ' fail');
+    alert('Bulk upload khatam \u2014 ' + okCount + ' episodes live' + (failCount ? ', ' + failCount + ' fail' : ''));
     loadMySeries();
     return;
   }
